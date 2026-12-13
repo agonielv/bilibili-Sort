@@ -1,4 +1,5 @@
-import { reconcile } from './recovery.js';
+import { checkpointState, createIntent } from './task-state.js';
+import { reconcile, resolveIntent } from './recovery.js';
 import { TransferEngine, resourceKey } from './transfer.js';
 function matchesSource(actual, expected) {
   const wanted = new Map(expected.map(item => [resourceKey(item), item]));
@@ -12,7 +13,7 @@ function matchesSource(actual, expected) {
 export class ExecutionError extends Error {
   constructor(message, state, cause) { super(message, { cause }); this.name = 'ExecutionError'; this.state = state; }
 }
-export async function executePlan(client, plan, { resume, checkpoint = async () => {}, onProgress = () => {}, assertFresh = async () => {} } = {}) {
+export async function executePlan(client, plan, { resume, approve = () => false, checkpoint = async () => {}, onProgress = () => {}, assertFresh = async () => {} } = {}) {
   const state = { confirmed: 0, verified: 0, total: plan.itemCount, skipped: plan.skippedItems.length, retained: plan.retainedItems.length, created: [], buffer: null, pending: 0,
     sourceRenamed: [], pendingRename: null, moveRequests: 0, batchRequests: 0, target: null, phase: '准备目标收藏夹' };
   if (resume) {
@@ -20,8 +21,7 @@ export async function executePlan(client, plan, { resume, checkpoint = async () 
     state.buffer = resume.buffer;
     state.sourceRenamed = [...resume.sourceRenamed];
   }
-  const save = () => checkpoint({ created: state.created, buffer: state.buffer, sourceRenamed: state.sourceRenamed, verified: state.verified });
-  const renamed = new Map(state.sourceRenamed.map(r => [r.id, r.to]));
+  const save = () => checkpoint(checkpointState(state));
   let creatingTarget = null;
   try {
     await assertFresh();
@@ -31,6 +31,8 @@ export async function executePlan(client, plan, { resume, checkpoint = async () 
       const source = folders.find(folder => folder.id === expected.id);
       if (!source) throw new Error('源收藏夹已不存在，请重新读取并核对计划。');
     }
+    await resolveIntent(client, resume?.intent, folders, state, approve);
+    const renamed = new Map(state.sourceRenamed.map(r => [r.id, r.to]));
     for (const [id, title] of renamed) {
       if (!folders.some(f => f.id === id && f.title === title)) throw Error('已改名来源发生变化。');
     }
@@ -83,10 +85,12 @@ export async function executePlan(client, plan, { resume, checkpoint = async () 
       if (renamed.has(rename.id)) continue;
       await assertFresh(); state.pendingRename = { ...rename };
       onProgress({ ...state, detail: `旧收藏夹“${rename.from}”将改名为“${rename.to}”。` });
+      state.intent = { kind: 'rename', rename, before: metadata.get(rename.id) };
+      await save();
       await client.rename({ id: rename.id, title: rename.from }, rename.to, metadata.get(rename.id));
       await assertFresh(); const actual = await client.folderInfo({ id: rename.id, title: rename.to }), previous = metadata.get(rename.id);
       if (actual.title !== rename.to || ['privacy','intro','cover'].some(field => actual[field] !== previous[field])) throw new Error('旧收藏夹改名或设置核对未通过，请检查实际名称、可见性、简介及封面。');
-      state.sourceRenamed.push({ ...rename }); await save(); state.pendingRename = null; names.add(rename.to.trim().toLowerCase());
+      state.sourceRenamed.push({ ...rename }); state.intent = state.pendingRename = null; await save(); names.add(rename.to.trim().toLowerCase());
       onProgress({ ...state, detail: `旧收藏夹已改名为“${rename.to}”，其他设置已保留。` });
     }
     state.phase = '准备目标收藏夹';
@@ -94,10 +98,12 @@ export async function executePlan(client, plan, { resume, checkpoint = async () 
     for (const chunk of plan.chunks.slice(state.created.length)) {
       await assertFresh(); onProgress({ ...state, detail: `准备 ${chunk.name}` });
       creatingTarget = chunk.name;
+      state.intent = createIntent('target', chunk.name, plan.rules.privacy, folderIds);
+      await save();
       const created = await client.create(chunk.name, plan.rules.privacy);
       creatingTarget = null;
       if (folderIds.has(created.id)) throw new Error('创建接口返回了已有收藏夹 ID，已停止，不会向已有收藏夹移动视频。');
-      folderIds.add(created.id); state.created.push(created); await save(); names.add(chunk.name.toLowerCase());
+      folderIds.add(created.id); state.created.push(created); state.intent = null; await save(); names.add(chunk.name.toLowerCase());
     }
     const engine = new TransferEngine(client, state, { save, assertFresh, onProgress, reservedNames: names, reservedIds: folderIds });
     for (let index = recovery?.index || 0; index < plan.chunks.length; index++) {

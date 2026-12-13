@@ -1,3 +1,4 @@
+import { createIntent } from './task-state.js';
 import { moveOperations } from './planner.js';
 export const BATCH_SIZES = Object.freeze([2, 20, 100]);
 export const resourceKey = item => `${item.id}:${item.type}`;
@@ -58,10 +59,13 @@ export class TransferEngine {
     while (this.reservedNames.has(name.toLowerCase())) name += 'x';
     this.notify('准备私密中转夹', '需要中转或校正排序；仅处理本次计划内的视频。');
     await this.assertFresh();
+    this.state.intent = createIntent('buffer', name, 'private', this.reservedIds);
+    await this.save();
     const created = await this.client.create(name, 'private');
     if (this.reservedIds.has(created.id)) throw new Error('中转夹创建接口返回了已有收藏夹 ID，已停止，不会改动该收藏夹。');
     this.reservedIds.add(created.id); this.buffer = created;
     this.state.buffer = { ...this.buffer };
+    this.state.intent = null;
     await this.save();
     this.reservedNames.add(name.toLowerCase());
     return this.buffer;

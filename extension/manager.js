@@ -345,6 +345,13 @@ async function connect() {
     cache.clear(session.uid); snapshot = null; plan = null; lastTask = null; taskReadback = null; metadataStale = false;
     anomalies.clear(); connectedUid = session.uid; folders = loaded;
     showRecovery(await storage.get('resume:' + connectedUid));
+    const interrupted = await storage.get('cleanup:' + session.uid);
+    $('cleanup-history').hidden = !interrupted;
+    if (interrupted) {
+      $('cleanup-history').textContent = '上次清理中断，已确认 ' + interrupted.completed + ' 个。当前目录对照（不自动重试）：' +
+        interrupted.sources.map(f => f.title + ' ID ' + f.id + ' · ' + f.count + ' → ' +
+          (loaded.find(x => x.id === f.id)?.count ?? '未知') + (interrupted.pending === f.id ? ' 待核对' : '')).join('；');
+    }
     const available = new Set(folders.map(folder => folder.id));
     selected = new Set((Array.isArray(previous) ? previous : []).filter(id => available.has(id)));
     activeId = available.has(activeId) ? activeId : folders[0]?.id || null;
@@ -498,7 +505,13 @@ async function executeCleanup(uid, sources, rows) {
       snapshot = null; plan = null; taskReadback = null; lastTask = null;
       cache.clear(uid); metadataStale = true;
       setStage('selection', false);
+      const previousCleanup = await storage.get('cleanup:' + uid);
+      if (previousCleanup && !confirm('上次清理中断，请先核对 B 站实际结果。确认已核对并开始新的清理？')) throw Error('已取消，请刷新目录核对。');
+      $('cleanup-history').hidden = true;
+      const journal = { sources, completed: 0 };
       for (const [index, folder] of sources.entries()) {
+        journal.pending = folder.id;
+        await storage.set('cleanup:' + uid, journal);
         const result = rows[index].lastElementChild;
         result.textContent = '正在清理';
         summary.textContent = `已清理 ${completed} / ${total} 个收藏夹，正在清理“${folder.title}”。`;
@@ -510,10 +523,14 @@ async function executeCleanup(uid, sources, rows) {
         }
         result.textContent = '清理成功';
         completed++;
+        journal.completed = completed;
+        journal.pending = null;
+        await storage.set('cleanup:' + uid, journal);
       }
       summary.textContent = `已清理 ${total} 个收藏夹，正在刷新目录。`;
       const updated = await client.folders(uid);
       if (identityDirty) throw new Error('登录状态已变化，请重新连接。');
+      await storage.set('cleanup:' + uid, null);
       folders = updated;
       const ids = new Set(folders.map(folder => folder.id));
       selected = new Set([...selected].filter(id => ids.has(id)));
@@ -655,13 +672,14 @@ async function execute(record = null) {
         showRecovery(previous);
         throw Error('请刷新并处理原任务记录后再继续。');
       }
-      const id = record?.id || crypto.randomUUID();
+      const id = crypto.randomUUID();
       const checkpoint = async state => {
         const entry = { id, at: record?.at || taskStarted, plan: approved, state };
         await storage.set(key, entry);
         showRecovery(entry);
       };
-      const result = await executePlan(client, approved, { checkpoint, resume: record?.state, onProgress: state => { executionProgress(state); renderLocations(state, sources); },
+      const approve = folder => confirm('上次创建结果不明。发现唯一新增空夹“' + folder.title + '”（ID ' + folder.id + '）。确认它属于本次任务并继续使用？');
+      const result = await executePlan(client, approved, { approve, checkpoint, resume: record?.state, onProgress: state => { executionProgress(state); renderLocations(state, sources); },
         assertFresh: async () => { if (identityDirty) throw new Error('登录状态已变化，已停止任务。'); await assertSession(session); } });
       await storage.set(key, null);
       showRecovery(null);
@@ -696,6 +714,7 @@ function updateCooldown() {
   updateControls();
 }
 function resetIdentity() {
+  $("cleanup-history").hidden = true;
   showRecovery(null);
   clearReadProgress();
   folderSelection.cancel();

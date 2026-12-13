@@ -140,3 +140,16 @@ test('a rename with changed settings stops before creating or moving any target'
   });
   assert(!client.events.some(event=>['create','move'].includes(event.type)));
 });
+for (const method of ['create','rename']) test('resume after lost '+method+' response without replay', async()=>{
+  const items=[makeItem(1)], client=new MemoryClient(items);
+  const plan=buildPlan(items,{naming:method==='rename'?'inherit':'custom'});
+  const write=client[method].bind(client);
+  let resume, calls=0;
+  client[method]=async(...args)=>{calls++; await write(...args); throw new ApiError('lost',{ambiguousWrite:true});};
+  await assert.rejects(executePlan(client,plan,{checkpoint:data=>{resume=structuredClone(data);}}));
+  assert.equal(resume.intent.kind,method==='create'?'target':'rename');
+  if(method==='create') await assert.rejects(executePlan(client,plan,{resume}),/归属/);
+  const result=await executePlan(client,plan,{resume,approve:()=>true});
+  assert.equal(result.verified,1);
+  assert.equal(calls,1);
+});
