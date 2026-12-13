@@ -395,3 +395,13 @@ test('rechecks only affected window at 10 and remembers it for preflight', async
   assert.equal((await t.client.resources(folder)).length,511);
   assert.deepEqual(t.queue.stats,{normal:27,recovery:0,retry:0});
 });
+test('partial report separates unread records and isolated folders from verified moves',async()=>{
+  const {summary}=await import('../extension/lib/report.js');
+  const plan=buildPlan([item(1),item(2)],{});
+  Object.assign(plan,{unknown:1,isolated:[{count:10}],warning:'缺项'});
+  const rows=Object.fromEntries(summary(plan,{verified:2},true));
+  assert.equal(rows['成功移动'],'2 条');
+  assert.match(rows['未核实记录'],/1 条.*隔离夹约 10 条/);
+  assert.equal(rows['来源归属核对'],'仅已核实范围通过');
+  assert.equal(Object.fromEntries(summary(plan,{verified:1},false))['来源归属核对'],'未完成');
+});

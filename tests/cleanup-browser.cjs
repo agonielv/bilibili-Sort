@@ -18,7 +18,7 @@ const root = path.resolve(__dirname, '../extension');
         { id: 10, title: '电影', items: [{ id: 1 }, { id: 2, attr: 9 }] },
         { id: 11, title: '纪录片', items: [{ id: 3, attr: 9 }] },
         { id: 12, title: '动画', items: [] },
-        { id: 13, title: '未选收藏夹', items: [{ id: 4, attr: 9 }] }
+        { id: 13, title: '电影', items: [{ id: 4, attr: 9 }] }
       ];
       let uid = '123', resourceReads = 0, releaseWrite;
       const writeGate = new Promise(resolve => { releaseWrite = resolve; });
@@ -77,6 +77,18 @@ const root = path.resolve(__dirname, '../extension');
       assert.equal(await page.locator('#clean-invalid').isDisabled({ timeout: 5000 }), true);
       await page.locator('#connect').click();
       await page.locator('#folders-open').click();
+      if (mode === 'success') {
+        assert.match(await page.locator('[data-folder-id="10"] .folder-state').innerText(), /ID 10/);
+        await page.locator('#sort-folders').selectOption('asc');
+        assert.equal(await page.locator('.folder-row').first().getAttribute('data-folder-id'), '12');
+        await page.locator('#sort-folders').selectOption('desc');
+        assert.equal(await page.locator('.folder-row').first().getAttribute('data-folder-id'), '10');
+        await page.locator('#nonempty').click();
+        assert.equal(await page.locator('.folder-row input:checked').count(),3);
+        assert.equal(await page.locator('[data-folder-id="12"] input').isChecked(),false);
+        await page.locator('[data-folder-id="13"] input').uncheck();
+        await page.locator('#sort-folders').selectOption('default');
+      }
       for (const id of [10, 11, 12]) await page.locator(`[data-folder-id="${id}"] input`).check();
       await page.locator('#search').fill('电影');
       await page.locator('[data-close="directory-dialog"]').click();
@@ -84,9 +96,16 @@ const root = path.resolve(__dirname, '../extension');
       await page.locator('#review').waitFor({ state: 'visible' });
 
       const previewReads = resourceReads;
+      if (mode === 'success') {
+        await page.locator('#folders-open').click();
+        assert.match(await page.locator('[data-folder-id="10"] .folder-state').innerText(), /失效 1/);
+        await page.locator('[data-close="directory-dialog"]').click();
+      }
       await page.locator('#clean-invalid').click();
       const dialog = page.locator('#cleanup-dialog');
       await dialog.waitFor();
+      if (!writes.length) assert.match(await dialog.locator('li small').first().innerText(), /ID 10.*2 条.*失效 1/);
+      if (mode === 'success' && process.env.BROWSER_ARTIFACTS_DIR) await dialog.screenshot({ path:path.join(process.env.BROWSER_ARTIFACTS_DIR,'clean-mobile.png') });
       assert.deepEqual(await dialog.locator('li span:first-child').allTextContents(), ['电影', '纪录片', '动画']);
       assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.keyboard.press('Escape');
@@ -120,6 +139,12 @@ const root = path.resolve(__dirname, '../extension');
       } else {
         assert.deepEqual(writes, [10, 11]);
         assert.deepEqual(states, ['清理成功', mode === 'unknown' ? '结果待核对' : '清理失败', '未执行']);
+      }
+      if (mode === 'unknown') {
+        assert.match(await dialog.locator('li small').first().innerText(), /2 → 1/);
+        await page.locator('#recheck').click();
+        await page.waitForFunction(() => document.querySelector('#cleanup-summary').textContent.includes('重新核对'));
+        assert.deepEqual(writes,[10,11]);
       }
       await page.locator('#cleanup-close').click();
       if (mode !== 'account-changed') {

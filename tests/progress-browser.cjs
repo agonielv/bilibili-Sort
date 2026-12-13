@@ -137,11 +137,13 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     targetGate = null; releaseTarget();
     await verifyPage.waitForFunction(() => document.querySelector('#execution-title').textContent === '整理完成');
     assert.equal(await verifyPage.locator('#verified-text').innerText(), '1,000 / 1,000 条');
+    assert.match(await verifyPage.locator('#report-data').innerText(), /成功移动[\s\S]*1,000 条[\s\S]*来源归属核对[\s\S]*全部通过/);
     assert.deepEqual([...folders.get('20').medias, ...folders.get('21').medias].map(item => item.id), medias.map(item => item.id));
     const finishedMeta = await verifyPage.locator('#execution-meta').innerText();
     await verifyPage.evaluate(() => window.advanceProgressClock(30000)); await verifyPage.waitForTimeout(1100);
     assert.equal(await verifyPage.locator('#execution-meta').innerText(), finishedMeta, 'Finished task elapsed time must stop ticking');
     assert.equal(saved.get('resume:123'), null);
+    await verifyPage.locator('#report').screenshot({path:path.join(output,'report-mobile.png')});
     const beforeResume = writes;
     saved.set('resume:123', interrupted);
     await verifyPage.reload(); await verifyPage.locator('#connect').click();
@@ -150,6 +152,7 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     await verifyPage.waitForFunction(() => document.querySelector('#execution-title').textContent === '整理完成');
     assert.equal(writes, beforeResume);
     assert.equal(saved.get('resume:123'), null);
+    await verifyPage.locator('#report').screenshot({path:path.join(output,'report-mobile.png')});
     await verifyPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS read progress: preview/preflight 200/1000 = 20%; overall source denominator; complete vs submitted; cached replan zero requests; stopped progress retained; narrow screen; reduced motion; no writes.');

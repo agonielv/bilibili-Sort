@@ -81,7 +81,16 @@ const media = id => ({ id, type: 2, title: `视频${id}`, pubtime: id, upper: { 
       if (scenario.name === 'overlap-preview') {
         await page.waitForFunction(() => document.querySelector('#error').textContent.includes('分页重复'));
         assert.equal(await page.locator('#review').isEnabled(), false);
-        assert.deepEqual(writes, []);
+        page.once('dialog', dialog => dialog.accept());
+        await page.locator('#generate').click();
+        await page.locator('#partial-note').waitFor({ state:'visible' });
+        assert.match(await page.locator('#partial-note').innerText(), /电影.*整夹隔离/);
+        await page.locator('#review').click();
+        assert.match(await page.locator('#confirm-summary').innerText(), /仅整理已核实视频/);
+        await page.locator('#execute').click();
+        await page.waitForFunction(() => document.querySelector('#execution-title').textContent === '部分整理完成');
+        assert.match(await page.locator('#report-data').innerText(), /隔离夹约 3 条/);
+        assert.deepEqual(folders.get('10').medias.map(x=>x.id), [1,2,99]);
         assert.deepEqual(errors, []);
         await context.close();
         continue;

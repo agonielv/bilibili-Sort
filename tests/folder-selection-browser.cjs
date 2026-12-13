@@ -47,7 +47,7 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     await page.waitForFunction(() => document.querySelectorAll('.folder-row').length === 40);
     const checked = () => page.locator('.folder-row input:checked').evaluateAll(inputs => inputs.map(input => input.closest('.folder-row').dataset.folderId));
     const clear = async () => {
-      if (!(shared.get('selection:123') || []).length) return;
+      if (!(await checked()).length && !(shared.get('selection:123') || []).length) return;
       await page.locator('#scope-menu summary').click(); await page.locator('#clear-entire').click();
       assert.equal((shared.get('selection:123') || []).length, 0);
     };

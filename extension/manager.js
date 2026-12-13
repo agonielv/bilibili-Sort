@@ -1,3 +1,5 @@
+import { cleanSelected, comparison } from './lib/cleanup.js';
+import { summary as reportRows } from './lib/report.js';
 import { estimate, statistics } from './lib/progress.js';
 let phaseStarted, phaseRequests;
 import { PaginationError } from './lib/pagination.js';
@@ -200,8 +202,14 @@ async function task(action) {
 }
 function visibleFolders() {
   const query = $('search').value.trim().toLowerCase();
-  return folders.filter(folder => folder.title.toLowerCase().includes(query) &&
+  const visible = folders.filter(folder => folder.title.toLowerCase().includes(query) &&
     (filter !== 'selected' || selected.has(folder.id)) && (filter !== 'empty' || folder.count === 0));
+  switch ($('sort-folders').value) {
+    case 'desc': return visible.sort((a,b) => b.count - a.count);
+    case 'asc': return visible.sort((a,b) => a.count - b.count);
+    case 'name': return visible.sort((a,b) => a.title.localeCompare(b.title, 'zh-CN', { numeric:true }));
+    default: return visible;
+  }
 }
 function renderFolders() {
   folderSelection?.cancel();
@@ -209,6 +217,8 @@ function renderFolders() {
   const rows = new Map([...container.querySelectorAll('.folder-row')].map(row => [row.dataset.folderId, row]));
   const keep = new Set(visible.map(folder => folder.id));
   for (const child of [...container.children]) if (!keep.has(child.dataset.folderId)) child.remove();
+  const titles = new Map();
+  for (const f of folders) titles.set(f.title, (titles.get(f.title) || 0) + 1);
   visible.forEach((folder, index) => {
     let row = rows.get(folder.id);
     if (!row) {
@@ -232,7 +242,18 @@ function renderFolders() {
     check.setAttribute('aria-label', '选择收藏夹 ' + folder.title);
     row.querySelector('.folder-title').textContent = folder.title;
     row.querySelector('.folder-count').textContent = format(folder.count);
-    row.querySelector('.folder-state').textContent = activeId === folder.id ? '当前查看' : '收藏夹';
+    const tags = [];
+    if (anomalies.has(folder.id)) tags.push('读取异常');
+    if (titles.get(folder.title) > 1) {
+      tags.push('ID ' + folder.id);
+      check.setAttribute('aria-label', '选择收藏夹 ' + folder.title + ' ID ' + folder.id);
+    }
+    const entry = cache.peek(connectedUid, folder.id);
+    if (entry) tags.push('失效 ' + entry.items.filter(x => x.unavailable).length);
+    const info = row.querySelector('.folder-state');
+    info.classList.toggle('anomaly', anomalies.has(folder.id));
+    info.textContent = tags.join(' · ') || (activeId === folder.id ? '当前查看' : '收藏夹');
+    info.title = info.textContent;
     row.querySelector('.folder-name').setAttribute('aria-current', activeId === folder.id ? 'true' : 'false');
     if (container.children[index] !== row) container.insertBefore(row, container.children[index] || null);
   });
@@ -461,7 +482,7 @@ function fillRenameList(container, value) {
   }
 }
 function duplicateSummary(value) {
-  return value.retainedItems.length ? `重复视频按左侧列表顺序只移动第一份有效副本；其余 ${format(value.retainedItems.length)} 条重复收藏记录保留在各自源收藏夹。` : '';
+  return value.retainedItems.length ? `重复视频按原始目录顺序只移动第一份有效副本；其余 ${format(value.retainedItems.length)} 条重复收藏记录保留在各自源收藏夹。` : '';
 }
 function renderMore() {
   const end = Math.min(shown + 50, plan.chunks.length);
@@ -488,15 +509,37 @@ function reviewCleanup() {
   const sources = folders.filter(folder => selected.has(folder.id));
   const rows = sources.map(folder => {
     const row = node('li');
-    row.append(node('span', folder.title), node('span', '未执行'));
+    const entry = cache.peek(uid, folder.id);
+    const note = 'ID ' + folder.id + ' · ' + folder.count + ' 条' +
+      (entry ? ' · 已识别失效 ' + entry.items.filter(x => x.unavailable).length + ' 条' : '');
+    row.append(node('span', folder.title), node('small', note), node('span', '未执行'));
     return row;
   });
   $('cleanup-sources').replaceChildren(...rows);
   $('cleanup-summary').textContent = `将清理 ${sources.length} 个收藏夹。请在清理期间保持此页面打开。`;
+  $('recheck').hidden = true;
+  $('recheck').onclick = guarded(async () => {
+    await task(async session => {
+      if (session.uid !== uid || connectedUid !== uid) throw Error('账号已变化，无法核对。');
+      await refreshCleanup(uid, sources, rows);
+      $('cleanup-summary').textContent = '目录已重新核对。数量变化仅供参考，未再次提交清理。';
+    }).catch(error => { $('cleanup-summary').textContent = error.message; });
+  });
   $('cleanup-close').textContent = '取消';
   $('cleanup-confirm').hidden = false;
   $('cleanup-confirm').onclick = guarded(() => executeCleanup(uid, sources, rows));
   showDialog('cleanup-dialog');
+}
+async function refreshCleanup(uid, sources, rows) {
+  const updated = await client.folders(uid);
+  if (identityDirty || uid !== connectedUid) throw Error('登录状态已变化，请重新连接。');
+  sources.forEach((folder, i) => { rows[i].querySelector('small').textContent = comparison(folder, updated); });
+  folders = updated;
+  const ids = new Set(folders.map(f => f.id));
+  selected = new Set([...selected].filter(id => ids.has(id)));
+  if (!ids.has(activeId)) activeId = folders[0]?.id ?? null;
+  metadataStale = false;
+  $('list-updated').textContent = '列表更新于 ' + time(Date.now());
 }
 async function executeCleanup(uid, sources, rows) {
   if (busy || !$('cleanup-dialog').open) return;
@@ -519,35 +562,22 @@ async function executeCleanup(uid, sources, rows) {
       const previousCleanup = await storage.get('cleanup:' + uid);
       if (previousCleanup && !confirm('上次清理中断，请先核对 B 站实际结果。确认已核对并开始新的清理？')) throw Error('已取消，请刷新目录核对。');
       $('cleanup-history').hidden = true;
-      const journal = { sources, completed: 0 };
-      for (const [index, folder] of sources.entries()) {
-        journal.pending = folder.id;
-        await storage.set('cleanup:' + uid, journal);
-        const result = rows[index].lastElementChild;
-        result.textContent = '正在清理';
-        summary.textContent = `已清理 ${completed} / ${total} 个收藏夹，正在清理“${folder.title}”。`;
-        try {
-          await client.cleanInvalid(folder);
-        } catch (error) {
-          result.textContent = error.ambiguousWrite ? '结果待核对' : '清理失败';
-          throw error;
+      try {
+        await cleanSelected(client, sources, journal => storage.set('cleanup:' + uid, journal), (index, label) => {
+          rows[index].lastElementChild.textContent = label;
+          if (label === '清理成功') completed++;
+          if (label === '正在清理') summary.textContent = `已清理 ${completed} / ${total} 个收藏夹，正在清理“${sources[index].title}”。`;
+        });
+      } catch (error) {
+        if (!error.rateLimited && !identityDirty && (completed || error.ambiguousWrite)) {
+          try { await refreshCleanup(uid, sources, rows); }
+          catch (refresh) { throw Error(error.message + ' 目录刷新失败。' + refresh.message); }
         }
-        result.textContent = '清理成功';
-        completed++;
-        journal.completed = completed;
-        journal.pending = null;
-        await storage.set('cleanup:' + uid, journal);
+        throw error;
       }
       summary.textContent = `已清理 ${total} 个收藏夹，正在刷新目录。`;
-      const updated = await client.folders(uid);
-      if (identityDirty) throw new Error('登录状态已变化，请重新连接。');
+      await refreshCleanup(uid, sources, rows);
       await storage.set('cleanup:' + uid, null);
-      folders = updated;
-      const ids = new Set(folders.map(folder => folder.id));
-      selected = new Set([...selected].filter(id => ids.has(id)));
-      if (!ids.has(activeId)) activeId = folders[0]?.id ?? null;
-      metadataStale = false;
-      $('list-updated').textContent = '列表更新于 ' + time(Date.now());
     });
     summary.textContent = `已清理 ${total} 个收藏夹，目录已刷新。`;
   } catch (error) {
@@ -557,6 +587,7 @@ async function executeCleanup(uid, sources, rows) {
     if (error.rateLimited) updateCooldown();
   } finally {
     status(summary.textContent);
+    $('recheck').hidden = uid !== connectedUid;
     close.textContent = '关闭';
     close.disabled = false;
     close.focus();
@@ -666,7 +697,17 @@ $('resume').onclick = guarded(async () => {
       '\n目标：' + plan.chunks.map(c => c.name).join('、') +
       (state.buffer ? '\n中转：' + state.buffer.title : ''))) await execute(interruption);
 });
+function renderReport(approved, state, complete) {
+  $('report').hidden = false;
+  $('report-heading').textContent = complete ? '整理报告' : '中断记录';
+  $('report-data').replaceChildren(...reportRows(approved, state, complete).map(([key, value]) => {
+    const cell = node('div');
+    cell.append(node('dt', key), node('dd', value));
+    return cell;
+  }));
+}
 async function execute(record = null) {
+  $('report').hidden = true;
   if (!record && (!fresh() || !plan?.itemCount)) { $('confirm').close(); throw new Error('预览已失效或没有可移动的视频，请重新生成。'); }
   const approved = record?.plan || plan, sources = approved.sources;
   const originalSnapshot = record ? { uid: connectedUid, at: record.at, sources: sources.map(f => ({id:f.id,title:f.title,count:f.items.length})), items:sources.flatMap(f=>f.items) } : snapshot;
@@ -711,6 +752,7 @@ async function execute(record = null) {
       $('execution-title').textContent = '整理完成'; $('page-title').textContent = '整理完成'; $('execution-state').textContent = '已完成';
       $('execution-message').classList.add('success'); $('list-updated').textContent = '列表更新于 ' + time(Date.now());
       status(`整理完成：已移动并核对 ${format(result.verified)} 条，来源归属检查通过。${result.retained ? `${format(result.retained)} 条重复收藏记录已保留在原夹。` : ''}${result.skipped ? `${format(result.skipped)} 条失效收藏已保留在原夹，未删除。` : ''}再次整理需要生成新预览。`);
+      renderReport(approved, result, true);
       if (approved.warning) {
         $('execution-title').textContent = $('execution-state').textContent = '部分整理完成';
         $('execution-message').textContent = '已核实范围内移动并核对 ' + result.verified + ' 条。' + approved.warning;
@@ -721,6 +763,7 @@ async function execute(record = null) {
   } catch (error) {
     const stopped = { ...(error.state || lastTask), phase: '任务已停止', detail: error.message };
     executionProgress(stopped);
+    renderReport(approved, stopped, false);
     renderLocations(stopped, sources);
     $('execution-title').textContent = '任务已停止'; $('page-title').textContent = '任务已停止'; $('execution-state').textContent = '已停止';
     $('execution-message').textContent = error.message;
@@ -748,6 +791,15 @@ function resetIdentity() {
 async function openFavorites() {
   const session = await getSession(); await chrome.tabs.create({ url: `https://space.bilibili.com/${session.uid}/favlist` });
 }
+$('sort-folders').onchange = () => {
+  renderFolders();
+  status('仅调整目录显示顺序，名称继承和重复视频归属仍按原始目录顺序。');
+};
+$('nonempty').onclick = guarded(async () => {
+  selected = new Set(folders.filter(f => f.count > 0).map(f => f.id));
+  invalidatePlan(); renderFolders(); await saveSelection();
+  status('已选择整个目录中的非空收藏夹，包含筛选外来源。');
+});
 async function changeScope(mode) {
   if (busy) return;
   folderSelection.cancel();
