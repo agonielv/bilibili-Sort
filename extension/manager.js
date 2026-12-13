@@ -1,3 +1,5 @@
+import { PaginationError } from './lib/pagination.js';
+const anomalies = new Map();
 import { DEFAULT_RULES, validateRules, buildPlan } from './lib/planner.js';
 import { RequestQueue, COOLDOWN_KEY } from './lib/request.js';
 import { BiliClient } from './lib/client.js';
@@ -316,7 +318,7 @@ function setStage(next, focus = true) {
   $('review').hidden = stage !== 'preview' || !!lastTask;
   $('back').hidden = stage !== 'preview' || !!lastTask;
   $('new-task').hidden = !lastTask;
-  $('page-title').textContent = stage === 'selection' ? '本次整理' : lastTask ? lastTask.phase === '完成' ? '整理完成' : lastTask.phase : '整理计划';
+  $('page-title').textContent = stage === 'selection' ? '本次整理' : lastTask ? lastTask.phase === '完成' ? (lastTask.partial ? '部分整理完成' : '整理完成') : lastTask.phase : '整理计划';
   $('page-desc').textContent = stage === 'selection' ? '选择与规则' : lastTask ? '执行任务' : '预览与执行';
   for (const [id, active] of [['step1', stage === 'selection'], ['step2', stage === 'preview']]) {
     $(id).className = active ? 'step-active' : 'step-rest'; $(id).removeAttribute('aria-current'); if (active) $(id).setAttribute('aria-current', 'step');
@@ -333,7 +335,7 @@ function invalidatePlan() {
 }
 function pageProgress(value) {
   pages++; $('scan-count').textContent = pages;
-  if (readPhase === 'preview' && readTracker) { readTracker.update(value); renderReadProgress(); }
+  if (readPhase === 'preview' && readTracker) { readTracker.update(value); renderReadProgress(); if (value.action) $("read-note").textContent = value.action; }
   status(`读取“${value.folder.title}”第 ${value.page} 页：${format(value.read)} / ${value.expected ?? '?'} 条。`);
 }
 async function connect() {
@@ -341,7 +343,7 @@ async function connect() {
     clearReadProgress();
     const loaded = await client.folders(session.uid), previous = await storage.get('selection:' + session.uid);
     cache.clear(session.uid); snapshot = null; plan = null; lastTask = null; taskReadback = null; metadataStale = false;
-    connectedUid = session.uid; folders = loaded;
+    anomalies.clear(); connectedUid = session.uid; folders = loaded;
     showRecovery(await storage.get('resume:' + connectedUid));
     const available = new Set(folders.map(folder => folder.id));
     selected = new Set((Array.isArray(previous) ? previous : []).filter(id => available.has(id)));
@@ -363,16 +365,43 @@ async function generate(force = false) {
       const entry = cache.peek(session.uid, source.id); return entry ? [[source.id, entry.items.length]] : [];
     }));
     if (cached.size < sources.length) beginReadProgress('preview', sources, cached); else clearReadProgress();
+    const isolated = [];
     collected = await cache.collect(session.uid, sources, async folder => {
-      const items = await client.resources(folder, pageProgress);
+      let items;
+      const gaps = [];
+      anomalies.delete(folder.id);
+      try { items = await client.resources(folder, pageProgress, { gaps }); }
+      catch (error) {
+        if (!(error instanceof PaginationError)) throw error;
+        isolated.push(folder);
+        anomalies.set(folder.id, error.message);
+        return [];
+      }
+      if (gaps.length) anomalies.set(folder.id, gaps);
       readTracker?.update({ source: folder, read: items.length, step: 'complete' }); renderReadProgress(); return items;
     });
     await assertSession(session);
     if (identityDirty) throw new Error('登录状态已变化，请重新连接。');
+    for (const f of isolated) cache.entries.delete(f.id);
+    if (isolated.length === sources.length) throw Error(isolated.map(f => anomalies.get(f.id)).join(' '));
+    const gaps = sources.filter(f => Array.isArray(anomalies.get(f.id)));
+    const unknown = gaps.reduce((n, f) => n + anomalies.get(f.id).length, 0);
+    const warning = [
+      ...isolated.map(f => f.title + '（ID ' + f.id + '）整夹隔离，目录约 ' + f.count + ' 条未核实'),
+      ...gaps.map(f => f.title + '（ID ' + f.id + '）' + anomalies.get(f.id).length + ' 条未核实')
+    ].join('；');
+    if (warning) {
+      if (!confirm(warning + '。未核实记录留在原夹。仅整理已核实视频并生成预览？')) throw Error('已取消部分整理，未写入。' + isolated.map(f => anomalies.get(f.id)).join(' '));
+      for (const f of isolated) selected.delete(f.id);
+      collected.sources = collected.sources.filter(f => selected.has(f.id));
+      collected.key = selectionKey();
+    }
     snapshot = collected; plan = buildPlan(snapshot.items, rules, snapshot.sources, folders);
+    Object.assign(plan, { warning, unknown, isolated });
+    for (const f of plan.sources) if (Array.isArray(anomalies.get(f.id))) f.gaps = anomalies.get(f.id);
     const counts = new Map();
     for (const item of collected.items) counts.set(item.sourceId, (counts.get(item.sourceId) || 0) + 1);
-    for (const folder of folders.filter(folder => selected.has(folder.id))) folder.count = counts.get(folder.id) || 0;
+    for (const folder of folders.filter(folder => selected.has(folder.id))) folder.count = (counts.get(folder.id) || 0) + (plan.sources.find(f => f.id === folder.id)?.gaps?.length || 0);
     lastTask = null; taskReadback = null; metadataStale = false; await saveRules(); renderPlan();
     $('execution-panel').hidden = true; $('preview-content').hidden = false;
     setStage('preview'); status(collected.loaded ? '只读预览已生成。尚未改名、创建收藏夹或移动视频。' : '已复用本次读取数据，没有重新扫描。');
@@ -387,6 +416,8 @@ function renderPlan() {
   $('naming-plan').hidden = plan.rules.naming !== 'inherit';
   $('naming-plan-summary').textContent = namingSummary(plan);
   fillRenameList($('source-rename-list'), plan);
+  $('partial-note').hidden = !plan.warning;
+  $('partial-note').textContent = plan.warning;
   $('duplicate-note').hidden = !plan.retainedItems.length;
   $('duplicate-note').textContent = duplicateSummary(plan);
   $('sample-time').textContent = `最早来源读取于 ${time(snapshot.at)} · 本次预览生成于 ${time(snapshot.completedAt)}。预览不按时长过期；执行前重新核对来源内容。`;
@@ -508,7 +539,7 @@ function review() {
   const r = plan.rules; fillSourceList($('confirm-sources'), snapshot);
   $('confirm-title').textContent = `确认移动 ${format(plan.itemCount)} 条？`;
   $('confirm-summary').textContent = `${selected.size} 个来源 · ${format(plan.itemCount)} 条可移动视频 → ${plan.chunks.length} 个${r.privacy === 'private' ? '私密' : '公开'}收藏夹。${plan.skippedItems.length ? `另有 ${format(plan.skippedItems.length)} 条失效收藏保留在原夹，不会删除。` : ''}执行前将重新读取并核对来源，期间不会创建或移动。`;
-  $('confirm-summary').textContent += duplicateSummary(plan);
+  $('confirm-summary').textContent += duplicateSummary(plan) + (plan.warning ? "仅整理已核实视频。" + plan.warning : "");
   $('confirm-naming').hidden = plan.rules.naming !== 'inherit';
   $('confirm-naming-summary').textContent = namingSummary(plan);
   fillRenameList($('confirm-renames'), plan);
@@ -547,7 +578,7 @@ function executionProgress(state) {
       const folders = reading.kind === 'targets' ? state.created : reading.kind === 'positions' ? [reading.source] : taskReadback.sources;
       beginReadProgress(reading.kind, folders, reading.kind === 'targets' ? verifiedTargets : new Map());
     }
-    readTracker.update(state.reading); renderReadProgress();
+    readTracker.update(state.reading); renderReadProgress(); if (state.reading.action) $("read-note").textContent = state.reading.action;
     if (reading.kind === 'targets' && reading.step === 'complete') verifiedTargets.set(String(reading.source.id), reading.read);
   } else if (state.phase === '完成' && readPhase === 'sources') { readState = 'done'; renderReadProgress(); }
   else if (readPhase && !['核对来源内容', '核对来源归属'].includes(state.phase)) clearReadProgress();
@@ -635,10 +666,16 @@ async function execute(record = null) {
       await storage.set(key, null);
       showRecovery(null);
       folders = result.folders; metadataStale = false;
-      executionProgress({ ...result, phase: '完成', detail: `已移动并核对 ${format(result.verified)} 条，共 ${format(result.moveRequests)} 次移动请求（含中转和校正）。${result.retained ? ` ${format(result.retained)} 条重复收藏记录已保留在原夹。` : ''}${result.skipped ? ` ${format(result.skipped)} 条失效收藏已保留在原夹，未删除。` : ''}${result.buffer ? ` 空私密中转夹“${result.buffer.title}”已保留，可在 B 站自行删除。` : ''}` });
+      executionProgress({ ...result, partial: !!approved.warning, phase: '完成', detail: `已移动并核对 ${format(result.verified)} 条，共 ${format(result.moveRequests)} 次移动请求（含中转和校正）。${result.retained ? ` ${format(result.retained)} 条重复收藏记录已保留在原夹。` : ''}${result.skipped ? ` ${format(result.skipped)} 条失效收藏已保留在原夹，未删除。` : ''}${result.buffer ? ` 空私密中转夹“${result.buffer.title}”已保留，可在 B 站自行删除。` : ''}` });
       $('execution-title').textContent = '整理完成'; $('page-title').textContent = '整理完成'; $('execution-state').textContent = '已完成';
       $('execution-message').classList.add('success'); $('list-updated').textContent = '列表更新于 ' + time(Date.now());
       status(`整理完成：已移动并核对 ${format(result.verified)} 条，来源归属检查通过。${result.retained ? `${format(result.retained)} 条重复收藏记录已保留在原夹。` : ''}${result.skipped ? `${format(result.skipped)} 条失效收藏已保留在原夹，未删除。` : ''}再次整理需要生成新预览。`);
+      if (approved.warning) {
+        $('execution-title').textContent = $('execution-state').textContent = '部分整理完成';
+        $('execution-message').textContent = '已核实范围内移动并核对 ' + result.verified + ' 条。' + approved.warning;
+        $('execution-target').textContent = '仅核对已读取的视频';
+        status($('execution-message').textContent);
+      }
     });
   } catch (error) {
     const stopped = { ...(error.state || lastTask), phase: '任务已停止', detail: error.message };

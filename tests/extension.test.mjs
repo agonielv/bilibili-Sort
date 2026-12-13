@@ -248,7 +248,7 @@ test('explicitly rejected large read page falls back once; risk never falls back
   assert.deepEqual(await t.client.resources({id:'10',title:'源'}),[]);assert.equal(t.calls.length,2);
   const limited=transport(()=>response({},{status:429}));await assert.rejects(limited.client.resources({id:'10',title:'源'}),e=>e.rateLimited);assert.equal(limited.calls.length,1);
 });
-test('short fifth page restarts with smaller pages and reads all 511 records', async () => {
+test('short fifth page recovers locally with smaller pages and reads all 511 records', async () => {
   const all = Array.from({ length: 511 }, (_, index) => ({ id: index + 1 }));
   const t = transport(call => {
     const pn = Number(call.url.searchParams.get('pn')), ps = Math.min(Number(call.url.searchParams.get('ps')), 20);
@@ -260,7 +260,7 @@ test('short fifth page restarts with smaller pages and reads all 511 records', a
   const folder = { id: '10', title: '夏梦' };
   const result = await t.client.resources(folder);
   assert.deepEqual(result.map(item => item.id), all.map(item => String(item.id)));
-  assert.deepEqual(t.calls.slice(4, 6).map(({ url }) => [url.searchParams.get('pn'), url.searchParams.get('ps')]), [['5', '20'], ['1', '10']]);
+  assert.deepEqual(t.calls.slice(4, 6).map(({ url }) => [url.searchParams.get('pn'), url.searchParams.get('ps')]), [['5', '20'], ['9', '10']]);
 });
 test('persistent short pages stop after one smaller-page attempt', async () => {
   const t = transport(call => {
@@ -268,8 +268,8 @@ test('persistent short pages stop after one smaller-page attempt', async () => {
     return response({ info: { media_count: 300 }, has_more: true,
       medias: Array.from({ length: pn === 1 ? ps : ps - 1 }, (_, index) => ({ id: (pn - 1) * ps + index + 1 })) });
   });
-  await assert.rejects(t.client.resources({ id: '10', title: '源' }), /源.*第 2 页.*分页.*已停止/);
-  assert.deepEqual(t.calls.map(({ url }) => url.searchParams.get('ps')), ['100', '100', '20', '20', '1']);
+  await assert.rejects(t.client.resources({ id: '10', title: '源' }), /源.*第 11 页.*分页.*已停止/);
+  assert.deepEqual(t.calls.map(({ url }) => url.searchParams.get('ps')), ['100', '100', '20', '10', '1']);
 });
 
 for (const missingAtSingle of [false, true]) {
@@ -343,5 +343,40 @@ for (const conflict of [false,true]) test('resume partial target with ownership 
     assert.equal(result.verified,4);
     assert.deepEqual(target.items.map(x=>x.id),['4','3','2','1']);
     assert.equal(result.created.length,1);
+  }
+});
+for (const fault of ['first','repeat','last','gap','switch']) test('511 aligned scan '+fault, async()=>{
+  const t=transport(({url})=>{
+    const pn=+url.searchParams.get('pn'), ps=Math.min(+url.searchParams.get('ps'),fault==='switch'&&pn>3?10:20);
+    const start=(pn-1)*ps;
+    const medias=Array.from({length:Math.min(ps,511-start)},(_,i)=>({id:start+i+1}));
+    if (fault==='first' && pn===1 && ps===20) medias.splice(3,1);
+    if (fault==='repeat' && ps===20 && pn===3) medias.forEach(x=>x.id-=20);
+    if (fault==='last' && ps===20 && pn===26) medias.pop();
+    return response({info:{media_count:511},medias:medias.filter(x=>fault!=='gap'||x.id!==85),has_more:start+ps<511});
+  });
+  const gaps=[];
+  const items=await t.client.resources({id:'10',title:'夏梦'},undefined,{gaps});
+  assert.deepEqual(items.map(x=>+x.id),Array.from({length:511},(_,i)=>i+1).filter(x=>fault!=='gap'||x!==85));
+  assert.deepEqual(gaps,fault==='gap'?[85]:[]);
+});
+test('only verified items move, and a changed gap blocks the first write', async()=>{
+  for (const changed of [true,false]) {
+    const input=[item(1),item(2)], client=new MemoryClient(input), plan=buildPlan(input,{});
+    plan.sources[0].gaps=[3];
+    const read=client.resources.bind(client);
+    client.resources=async(folder,notify,options)=>{
+      const rows=await read(folder);
+      if(folder.id==='10') options.gaps.push(changed?2:rows.length+1);
+      return rows;
+    };
+    if(changed) {
+      await assert.rejects(executePlan(client,plan),/未核实位置/);
+      assert.equal(client.moves,0);
+    } else {
+      const result=await executePlan(client,plan);
+      assert.equal(result.verified,2);
+      assert.equal(result.folders.find(f=>f.id==='10').count,1);
+    }
   }
 });
