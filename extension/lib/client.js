@@ -60,7 +60,7 @@ export class BiliClient {
       if (!(error instanceof ShortPageError) || error.size <= 1) throw error;
       // Offsets depend on page size. Discard the first scan and restart at page 1.
       const smaller = Math.min(20, Math.floor(error.size / 2));
-      return this.#readResources(folder, onPage, smaller, SINGLE_PAGE_PROBE_LIMIT);
+      return this.#readResources(folder, onPage, smaller, SINGLE_PAGE_PROBE_LIMIT, error.result.count);
     }
   }
   async #recoverPage(folder, pn, expected, error) {
@@ -75,15 +75,14 @@ export class BiliClient {
       if (single.count !== expected) throw error;
       if (single.items.length !== 1) throw new Error(`${error.message}逐条核对时，接口仍未返回第 ${offset + 1} 条位置的视频。`, { cause: error });
       const item = single.items[0];
-      if (item.id === result.items[matched]?.id) matched++;
+      if (item.id === result.items[matched]?.id && item.type === result.items[matched].type) matched++;
       items.push(item);
     }
     if (matched !== result.items.length) throw error;
     return { ...result, items };
   }
-  async #readResources(folder, onPage, size, probeBudget = 0) {
+  async #readResources(folder, onPage, size, probeBudget = 0, expected = null) {
     const items = [], seen = new Set();
-    let expected = null;
     for (let pn = 1; pn <= 1000; pn++) {
       let page;
       try {

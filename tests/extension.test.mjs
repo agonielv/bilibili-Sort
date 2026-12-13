@@ -316,3 +316,14 @@ test('a changed total on a full page is rejected before considering recovery', a
   await assert.rejects(t.client.resources({ id: '10', title: '源' }), /读取期间发生变化/);
   assert.equal(t.calls.length, 2);
 });
+test('two empty first pages recover by bounded absolute offsets', async () => {
+  const t = transport(({url}) => response({info:{media_count:3},
+    medias:url.searchParams.get('ps') === '1' ? [{id:Number(url.searchParams.get('pn'))}] : []}));
+  assert.deepEqual((await t.client.resources({id:'10'})).map(x=>x.id), ['1','2','3']);
+  assert.equal(t.calls.length,5);
+});
+test('restart refuses count drift across scans', async () => {
+  let calls = 0;
+  const t = transport(() => response(++calls === 1 ? {info:{media_count:3},medias:[]} : {info:{media_count:0},medias:[]}));
+  await assert.rejects(t.client.resources({id:'10'}), /变化/);
+});
