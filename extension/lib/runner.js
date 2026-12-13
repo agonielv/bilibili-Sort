@@ -1,3 +1,4 @@
+import { reconcile } from './recovery.js';
 import { TransferEngine, resourceKey } from './transfer.js';
 function matchesSource(actual, expected) {
   const wanted = new Map(expected.map(item => [resourceKey(item), item]));
@@ -11,9 +12,16 @@ function matchesSource(actual, expected) {
 export class ExecutionError extends Error {
   constructor(message, state, cause) { super(message, { cause }); this.name = 'ExecutionError'; this.state = state; }
 }
-export async function executePlan(client, plan, { onProgress = () => {}, assertFresh = async () => {} } = {}) {
+export async function executePlan(client, plan, { resume, checkpoint = async () => {}, onProgress = () => {}, assertFresh = async () => {} } = {}) {
   const state = { confirmed: 0, verified: 0, total: plan.itemCount, skipped: plan.skippedItems.length, retained: plan.retainedItems.length, created: [], buffer: null, pending: 0,
     sourceRenamed: [], pendingRename: null, moveRequests: 0, batchRequests: 0, target: null, phase: '准备目标收藏夹' };
+  if (resume) {
+    state.created = [...resume.created];
+    state.buffer = resume.buffer;
+    state.sourceRenamed = [...resume.sourceRenamed];
+  }
+  const save = () => checkpoint({ created: state.created, buffer: state.buffer, sourceRenamed: state.sourceRenamed, verified: state.verified });
+  const renamed = new Map(state.sourceRenamed.map(r => [r.id, r.to]));
   let creatingTarget = null;
   try {
     await assertFresh();
@@ -23,16 +31,21 @@ export async function executePlan(client, plan, { onProgress = () => {}, assertF
       const source = folders.find(folder => folder.id === expected.id);
       if (!source) throw new Error('源收藏夹已不存在，请重新读取并核对计划。');
     }
+    for (const [id, title] of renamed) {
+      if (!folders.some(f => f.id === id && f.title === title)) throw Error('已改名来源发生变化。');
+    }
+    const recovery = resume && await reconcile(client, plan, state, folders, assertFresh);
     const names = new Set(folders.map(folder => folder.title.trim().toLowerCase()));
     const inheritedIds = new Set();
-    for (const chunk of plan.chunks) {
-      if (chunk.inheritedFrom) {
+    for (const chunk of plan.chunks.slice(state.created.length)) {
+      if (chunk.inheritedFrom && !renamed.has(chunk.inheritedFrom)) {
         const source = plan.sources.find(folder => folder.id === chunk.inheritedFrom), actual = folders.find(folder => folder.id === chunk.inheritedFrom);
         if (!source || source.title !== chunk.name || actual?.title !== source.title) throw new Error('来源收藏夹名称已变化，请重新生成名称继承预览。');
         inheritedIds.add(source.id);
       } else if (names.has(chunk.name.toLowerCase())) throw new Error(`目标“${chunk.name}”已存在。请修改基础名称，避免混入旧内容或改变已有收藏夹。`);
     }
     for (const rename of plan.sourceRenames || []) {
+      if (renamed.has(rename.id)) continue;
       if (!inheritedIds.has(rename.id) || !plan.sources.some(source => source.id === rename.id && source.title === rename.from)) throw new Error('来源改名计划无效，请重新生成预览。');
       if (names.has(rename.to.trim().toLowerCase())) throw new Error(`旧收藏夹名称“${rename.to}”已被占用，请重新生成预览。`);
     }
@@ -42,14 +55,15 @@ export async function executePlan(client, plan, { onProgress = () => {}, assertF
     state.phase = '核对来源内容';
     for (const [index, source] of plan.sources.entries()) {
       await assertFresh();
-      const reading = { kind: 'preflight', source: { id: source.id, title: source.title }, read: 0, expected: source.items.length, step: 'start' };
-      onProgress({ ...state, reading, detail: `执行前核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。尚未创建或移动。` });
+      const expectedItems = recovery ? recovery.remaining(source) : source.items;
+      const reading = { kind: 'preflight', source: { id: source.id, title: source.title }, read: 0, expected: expectedItems.length, step: 'start' };
+      onProgress({ ...state, reading, detail: `执行前核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。本轮尚未写入。` });
       const actual = await client.resources(source, page => onProgress({ ...state,
         reading: { ...reading, ...page, step: 'page' },
-        detail: `核对“${source.title}”第 ${page.page} 页：${page.read}/${page.expected} 条。尚未创建或移动。` }));
-      if (actual.length !== source.items.length) throw new Error(`源收藏夹“${source.title}”数量已变化，请重新读取并核对计划。尚未创建或移动。`);
-      if (!matchesSource(actual, source.items)) throw new Error(`源收藏夹“${source.title}”的内容或视频状态已变化，请重新读取源视频并核对计划。尚未创建或移动。`);
-      onProgress({ ...state, reading: { ...reading, read: actual.length, step: 'complete' }, detail: `已核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。尚未创建或移动。` });
+        detail: `核对“${source.title}”第 ${page.page} 页：${page.read}/${page.expected} 条。本轮尚未写入。` }));
+      if (actual.length !== expectedItems.length) throw new Error(`源收藏夹“${source.title}”数量已变化，请重新读取并核对计划。本轮尚未写入。`);
+      if (!matchesSource(actual, expectedItems)) throw new Error(`源收藏夹“${source.title}”的内容或视频状态已变化，请重新读取源视频并核对计划。本轮尚未写入。`);
+      onProgress({ ...state, reading: { ...reading, read: actual.length, step: 'complete' }, detail: `已核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。本轮尚未写入。` });
     }
     const metadata = new Map();
     if (inheritedIds.size) state.phase = '核对名称与设置';
@@ -61,30 +75,38 @@ export async function executePlan(client, plan, { onProgress = () => {}, assertF
       if (info.title !== source.title) throw new Error('来源收藏夹名称已变化，请重新生成名称继承预览。');
       metadata.set(id, info);
     }
+    await save();
     state.phase = '更新旧收藏夹名称';
     for (const rename of plan.sourceRenames || []) {
+      if (renamed.has(rename.id)) continue;
       await assertFresh(); state.pendingRename = { ...rename };
       onProgress({ ...state, detail: `旧收藏夹“${rename.from}”将改名为“${rename.to}”。` });
       await client.rename({ id: rename.id, title: rename.from }, rename.to, metadata.get(rename.id));
       await assertFresh(); const actual = await client.folderInfo({ id: rename.id, title: rename.to }), previous = metadata.get(rename.id);
       if (actual.title !== rename.to || ['privacy','intro','cover'].some(field => actual[field] !== previous[field])) throw new Error('旧收藏夹改名或设置核对未通过，请检查实际名称、可见性、简介及封面。');
-      state.sourceRenamed.push({ ...rename }); state.pendingRename = null; names.add(rename.to.trim().toLowerCase());
+      state.sourceRenamed.push({ ...rename }); await save(); state.pendingRename = null; names.add(rename.to.trim().toLowerCase());
       onProgress({ ...state, detail: `旧收藏夹已改名为“${rename.to}”，其他设置已保留。` });
     }
     state.phase = '准备目标收藏夹';
     const folderIds = new Set(folders.map(folder => folder.id));
-    for (const chunk of plan.chunks) {
+    for (const chunk of plan.chunks.slice(state.created.length)) {
       await assertFresh(); onProgress({ ...state, detail: `准备 ${chunk.name}` });
       creatingTarget = chunk.name;
       const created = await client.create(chunk.name, plan.rules.privacy);
       creatingTarget = null;
       if (folderIds.has(created.id)) throw new Error('创建接口返回了已有收藏夹 ID，已停止，不会向已有收藏夹移动视频。');
-      folderIds.add(created.id); state.created.push(created); names.add(chunk.name.toLowerCase());
+      folderIds.add(created.id); state.created.push(created); await save(); names.add(chunk.name.toLowerCase());
     }
-    const engine = new TransferEngine(client, state, { assertFresh, onProgress, reservedNames: names, reservedIds: folderIds });
-    for (let index = 0; index < plan.chunks.length; index++) {
+    const engine = new TransferEngine(client, state, { save, assertFresh, onProgress, reservedNames: names, reservedIds: folderIds });
+    for (let index = recovery?.index || 0; index < plan.chunks.length; index++) {
       state.target = state.created[index].title;
-      await engine.process(plan.chunks[index], state.created[index]);
+      if (recovery?.partial && index === recovery.index) {
+        const { items } = plan.chunks[index];
+        await engine.repair(state.created[index], items, items, state.verified);
+        if ((await engine.read(state.buffer)).length) throw Error('中转夹仍有未完成视频。');
+        state.verified += items.length;
+      } else await engine.process(plan.chunks[index], state.created[index]);
+      await save();
     }
     state.phase = '核对来源归属';
     onProgress({ ...state, detail: '核对视频已移出指定来源，其他来源的重复副本和失效收藏仍保留。' });

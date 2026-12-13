@@ -21,10 +21,10 @@ export function shouldStage(items) {
 }
 class UnsupportedBatch extends Error {}
 export class TransferEngine {
-  constructor(client, state, { assertFresh, onProgress, reservedNames, reservedIds }) {
-    Object.assign(this, { client, state, assertFresh, onProgress, reservedNames, reservedIds });
+  constructor(client, state, { save = async () => {}, assertFresh, onProgress, reservedNames, reservedIds }) {
+    Object.assign(this, { client, state, save, assertFresh, onProgress, reservedNames, reservedIds });
     this.orderBulk = true; this.sizeIndex = 0; this.membershipCap = 100; this.orientation = 'write';
-    this.buffer = null; this.looseIndex = 0;
+    this.buffer = state.buffer; this.looseIndex = 0;
   }
   notify(phase, detail) { this.state.phase = phase; this.onProgress({ ...this.state, detail }); }
   async read(folder, { kind = 'positions', expected = null } = {}) {
@@ -62,6 +62,7 @@ export class TransferEngine {
     if (this.reservedIds.has(created.id)) throw new Error('中转夹创建接口返回了已有收藏夹 ID，已停止，不会改动该收藏夹。');
     this.reservedIds.add(created.id); this.buffer = created;
     this.state.buffer = { ...this.buffer };
+    await this.save();
     this.reservedNames.add(name.toLowerCase());
     return this.buffer;
   }

@@ -327,3 +327,21 @@ test('restart refuses count drift across scans', async () => {
   const t = transport(() => response(++calls === 1 ? {info:{media_count:3},medias:[]} : {info:{media_count:0},medias:[]}));
   await assert.rejects(t.client.resources({id:'10'}), /变化/);
 });
+for (const conflict of [false,true]) test('resume partial target with ownership conflict = '+conflict, async () => {
+  const items=[item(1),item(2),item(3),item(4)], client=new MemoryClient(items,{failMoveAt:2});
+  const plan=buildPlan(items,{});
+  let resume;
+  await assert.rejects(executePlan(client,plan,{checkpoint: value=>{resume=structuredClone(value);}}));
+  const target=client.data.get(resume.created[0].id);
+  assert.equal(target.items.length,2);
+  if(conflict){
+    target.items.push(item(99));
+    await assert.rejects(executePlan(client,plan,{resume}),/归属/);
+    assert.equal(client.moves,2);
+  } else {
+    const result=await executePlan(client,plan,{resume});
+    assert.equal(result.verified,4);
+    assert.deepEqual(target.items.map(x=>x.id),['4','3','2','1']);
+    assert.equal(result.created.length,1);
+  }
+});

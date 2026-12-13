@@ -39,6 +39,7 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
       await req.frame().evaluate(() => window.advanceProgressClock());
       let data;
       if (url.pathname.endsWith('list-all')) data = { list: [...folders.values()].map(folder => ({ id: folder.id, title: folder.title, media_count: folder.medias.length })) };
+      else if (url.pathname.endsWith('folder/info')) data = { ...folders.get(url.searchParams.get('media_id')), intro:'', cover:'', privacy:'1' };
       else if (url.pathname.endsWith('resource/list')) {
         const pn = Number(url.searchParams.get('pn')), folder = folders.get(url.searchParams.get('media_id')); assert(folder);
         if (folder.id === 10 && pn === 11 && gate) await gate;
@@ -121,6 +122,8 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     assert.match(await verifyPage.locator('#read-count').innerText(), /1 \/ 2/);
     assert.match(await verifyPage.locator('#read-page').innerText(), /10 页/);
     assert.equal(await verifyPage.locator('#verified-text').innerText(), '500 / 1,000 条');
+    assert.equal(saved.get('resume:123').state.verified, 500);
+    const interrupted = structuredClone(saved.get('resume:123'));
     assert.equal(await verifyPage.locator('#progress-text').innerText(), '1,000 / 1,000 条');
     await verifyPage.evaluate(start => window.setProgressClock(start + 1327 * 1000), started);
     await verifyPage.waitForFunction(() => document.querySelector('#execution-meta').textContent.includes('已用时 22 分 7 秒'));
@@ -137,6 +140,15 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     const finishedMeta = await verifyPage.locator('#execution-meta').innerText();
     await verifyPage.evaluate(() => window.advanceProgressClock(30000)); await verifyPage.waitForTimeout(1100);
     assert.equal(await verifyPage.locator('#execution-meta').innerText(), finishedMeta, 'Finished task elapsed time must stop ticking');
+    assert.equal(saved.get('resume:123'), null);
+    const beforeResume = writes;
+    saved.set('resume:123', interrupted);
+    await verifyPage.reload(); await verifyPage.locator('#connect').click();
+    verifyPage.once('dialog', dialog => dialog.accept());
+    await verifyPage.locator('#resume').click();
+    await verifyPage.waitForFunction(() => document.querySelector('#execution-title').textContent === '整理完成');
+    assert.equal(writes, beforeResume);
+    assert.equal(saved.get('resume:123'), null);
     await verifyPage.close();
     assert.deepEqual(errors, []);
     console.log('PASS read progress: preview/preflight 200/1000 = 20%; overall source denominator; complete vs submitted; cached replan zero requests; stopped progress retained; narrow screen; reduced motion; no writes.');

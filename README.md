@@ -1,6 +1,6 @@
 # Bilibili 收藏夹整理
 
-![Version](https://img.shields.io/badge/Version-1.6.0-0069D2)
+![Version](https://img.shields.io/badge/Version-1.7.0-0069D2)
 ![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4)
 ![Edge](https://img.shields.io/badge/Edge-116%2B-0078D7)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-34A853)
@@ -36,7 +36,7 @@
 > [!CAUTION]
 > 整理执行的是**移动，不是复制**。可能额外创建一个私密中转夹，仅用于本次计划内视频。
 >
-> 执行时请保持管理页打开。中断后视频可能位于源、目标或中转夹，请一并核对；不要删除仍有视频的中转夹。本版没有一键撤销或断点恢复。
+> 执行时请保持管理页打开。中断后视频可能位于源、目标或中转夹，请一并核对；不要删除仍有视频的中转夹。重新连接原账号，点击“核对并恢复执行”。只在本机保存一份未完成计划（含收藏元数据），完成自动清除。归属冲突或改名、创建结果不明时请人工核对，清除记录不会撤销移动。
 
 <a name="features"></a>
 
@@ -124,7 +124,7 @@
 
 ### 本地安装（当前方式）
 
-在 GitHub 当前分支点击 **Code → Download ZIP** 获取源码并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-1.6.0.zip` 后解压安装。
+在 GitHub 当前分支点击 **Code → Download ZIP** 获取源码并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-1.7.0.zip` 后解压安装。
 
 - 使用仓库源码：选择解压后的 **`extension/` 目录**。
 - 使用打包产物：选择解压后**直接包含 `manifest.json` 的目录**。
@@ -251,7 +251,7 @@ HTTP 412 / 429 或识别到接口风控时，扩展立即停止，至少冷却 6
 <details>
 <summary>支持 Firefox、无痕窗口和关闭后继续吗？</summary>
 
-当前优先支持 Chrome / Edge，不支持无痕窗口。执行时需要保持管理页打开；暂停、断点恢复、关闭后继续和一键撤销不在当前版本中。
+当前优先支持 Chrome / Edge，不支持无痕窗口。执行时需要保持管理页打开；关闭后任务停止，可重新连接并手动恢复。不支持一键撤销。
 
 </details>
 
@@ -259,7 +259,7 @@ HTTP 412 / 429 或识别到接口风控时，扩展立即停止，至少冷却 6
 
 | 权限 / 域名 | 用途 |
 | --- | --- |
-| `storage` | 保存规则、账号对应的选择及冷却时间 |
+| `storage` | 保存规则、账号对应的选择、未完成整理计划及冷却时间 |
 | `cookies` | 读取 B 站现有登录 ID 和 CSRF，用于操作自己的收藏；不保存或导出凭证 |
 | `www.bilibili.com` | 读取登录态 |
 | `api.bilibili.com` | 访问收藏夹接口 |
@@ -285,9 +285,9 @@ npm run benchmark
 npm run pack
 ```
 
-打包产物位于 `dist/bilibili-favorites-organizer-1.6.0.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
+打包产物位于 `dist/bilibili-favorites-organizer-1.7.0.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
 
-[下载最新成品包 v1.6.0](packages/bilibili-favorites-organizer-1.6.0.zip)
+[下载最新成品包 v1.7.0](packages/bilibili-favorites-organizer-1.7.0.zip)
 
 项目已安装 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) 到 `.agents/skills/ui-ux-pro-max/`，用于后续界面与交互工作；技能不进入扩展成品包。
 另已安装 Superpowers、Matt Pocock Skills、Karpathy Guidelines 和 Taste Skill，共新增 44 个正式开发技能。来源、版本、使用方式及校验说明见 [已安装技能](docs/installed-skills.md)。
