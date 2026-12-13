@@ -1,3 +1,5 @@
+import { estimate, statistics } from './lib/progress.js';
+let phaseStarted, phaseRequests;
 import { PaginationError } from './lib/pagination.js';
 const anomalies = new Map();
 import { DEFAULT_RULES, validateRules, buildPlan } from './lib/planner.js';
@@ -49,6 +51,7 @@ function clearReadProgress() { $('read-progress').hidden = true; $('status').cla
 function beginReadProgress(phase, sources, cached = new Map()) {
   if (phase === 'preview') $('cooldown-panel').before($('read-progress'));
   else $('execution-read-slot').append($('read-progress'));
+  phaseStarted = Date.now(); phaseRequests = queue.requests;
   readPhase = phase; readState = 'running'; readTracker = new ReadProgress(sources, cached);
   renderReadProgress();
   requestAnimationFrame(() => { if (!$('read-progress').hidden) $('read-progress').scrollIntoView({ block: 'nearest' }); });
@@ -67,6 +70,7 @@ function renderReadProgress() {
   $('read-overall-label').textContent = overallLabel;
   $('read-overall').setAttribute('aria-label', overallLabel + '（按收藏夹）');
   $('read-current').setAttribute('aria-label', readPhase === 'targets' ? '当前目标收藏夹核对进度' : '当前收藏夹读取进度');
+  updateReadTime(view);
   $('read-count').textContent = `已完成 ${view.completed} / ${view.total} 个收藏夹`;
   $('read-folder').textContent = current?.title || '等待来源';
   $('read-folder-count').textContent = current ? `${format(current.read)}${current.expected === null ? ' 条 · 总数待确认' : ` / ${format(current.expected)} 条`}` : '等待页数据';
@@ -79,6 +83,12 @@ function renderReadProgress() {
   }
   $('read-page').textContent = current?.page ? `当前收藏夹 · 已读取 ${current.page} 页` : readState === 'done' ? '本阶段已全部读取' : '正在准备收藏夹数据';
   $('read-note').textContent = readState === 'stopped' ? '已保留停止时的读取进度，请查看下方错误说明。' : phase.note;
+}
+function updateReadTime(view) {
+  const elapsed = (Date.now() - phaseStarted) / 1000;
+  const eta = estimate(elapsed, view.percent / 100, queue.requests - phaseRequests);
+  $('read-time').textContent = '本阶段已用 ' + formatDuration(elapsed) +
+    (readState === 'running' ? ' · 预计剩余 ' + eta : '') + ' · ' + statistics(queue.stats);
 }
 function stopReadProgress() {
   if (readTracker && readState === 'running' && !$('read-progress').hidden) { readState = 'stopped'; renderReadProgress(); }
@@ -179,6 +189,7 @@ async function task(action) {
   setBusy(true);
   try {
     return await exclusive(async () => {
+      queue.resetStats();
       activeSession = await getSession(); identityDirty = false; await prepareTransport();
       return action(activeSession);
     });
@@ -343,7 +354,7 @@ async function connect() {
     clearReadProgress();
     const loaded = await client.folders(session.uid), previous = await storage.get('selection:' + session.uid);
     cache.clear(session.uid); snapshot = null; plan = null; lastTask = null; taskReadback = null; metadataStale = false;
-    anomalies.clear(); connectedUid = session.uid; folders = loaded;
+    client.strategies.clear(); anomalies.clear(); connectedUid = session.uid; folders = loaded;
     showRecovery(await storage.get('resume:' + connectedUid));
     const interrupted = await storage.get('cleanup:' + session.uid);
     $('cleanup-history').hidden = !interrupted;
@@ -627,6 +638,9 @@ function executionProgress(state) {
 }
 function updateExecutionMeta() {
   if (!lastTask || !taskStarted) return;
+  const fraction = (lastTask.confirmed + lastTask.verified) / (2 * lastTask.total);
+  const eta = estimate((Date.now() - taskStarted) / 1000, fraction, queue.requests);
+  $('task-time').textContent = statistics(queue.stats) + (['完成','任务已停止'].includes(lastTask.phase) ? '' : ' · 预计剩余 ' + eta);
   $('execution-meta').textContent = `已用时 ${formatDuration((Date.now() - taskStarted) / 1000)} · 移动请求 ${lastTask.moveRequests || 0} 次${lastTask.sourceRenamed?.length ? ` · 旧夹已改名 ${lastTask.sourceRenamed.length} 个` : ''}`;
 }
 let interruption;
@@ -679,7 +693,16 @@ async function execute(record = null) {
         showRecovery(entry);
       };
       const approve = folder => confirm('上次创建结果不明。发现唯一新增空夹“' + folder.title + '”（ID ' + folder.id + '）。确认它属于本次任务并继续使用？');
-      const result = await executePlan(client, approved, { approve, checkpoint, resume: record?.state, onProgress: state => { executionProgress(state); renderLocations(state, sources); },
+      let lastLocations;
+      function updateProgress(state) {
+        executionProgress(state);
+        const signature = [state.created.length, state.sourceRenamed.length, state.pendingRename?.id, state.buffer?.id, state.phase === '完成'].join('/');
+        if (signature !== lastLocations) {
+          renderLocations(state, sources);
+          lastLocations = signature;
+        }
+      }
+      const result = await executePlan(client, approved, { approve, checkpoint, resume: record?.state, onProgress: updateProgress,
         assertFresh: async () => { if (identityDirty) throw new Error('登录状态已变化，已停止任务。'); await assertSession(session); } });
       await storage.set(key, null);
       showRecovery(null);
@@ -805,6 +828,7 @@ chrome.cookies.onChanged.addListener(({ cookie }) => {
   try { await getSession(); $('account-label').textContent = '已登录 · 点击连接'; } catch { $('account-label').textContent = '未登录 B 站'; }
   setInterval(() => {
     updateCooldown();
+    if (busy && readTracker && readState === 'running') updateReadTime(readTracker.view());
     if (busy && lastTask && !['完成', '任务已停止'].includes(lastTask.phase)) updateExecutionMeta();
   }, 1000);
 })().catch(report);

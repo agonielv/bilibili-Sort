@@ -380,3 +380,18 @@ test('only verified items move, and a changed gap blocks the first write', async
     }
   }
 });
+test('rechecks only affected window at 10 and remembers it for preflight', async()=>{
+  const t=transport(({url},calls)=>{
+    if(calls.length===1) return response({}, {status:503});
+    const size=Math.min(20,+url.searchParams.get('ps')), start=(+url.searchParams.get('pn')-1)*size;
+    const medias=Array.from({length:Math.min(size,511-start)},(_,i)=>({id:start+i+1}));
+    if(size===20 && start===80) medias.pop();
+    return response({info:{media_count:511},medias,has_more:start+size<511});
+  });
+  const folder={id:'10',title:'夏梦'};
+  assert.equal((await t.client.resources(folder)).length,511);
+  assert.deepEqual(t.queue.stats,{normal:26,recovery:2,retry:1});
+  t.queue.resetStats();
+  assert.equal((await t.client.resources(folder)).length,511);
+  assert.deepEqual(t.queue.stats,{normal:27,recovery:0,retry:0});
+});

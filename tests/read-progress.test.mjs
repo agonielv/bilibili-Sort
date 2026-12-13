@@ -113,3 +113,11 @@ test('failed target reads retain page progress and never emit successful target 
   assert(events.some(event => event.step === 'page' && event.read === 20));
   assert(!events.some(event => event.step === 'complete'));
 });
+import { estimate, statistics } from '../extension/lib/progress.js';
+test('estimates use live elapsed time and suppress insufficient samples',()=>{
+  assert.equal(estimate(30,.5,1),'估算中');
+  assert.equal(estimate(30,.5,10),'约 30 秒');
+  assert.equal(estimate(60,.5,10),'约 1 分 0 秒');
+  assert.equal(estimate(60,1,10),'估算中');
+  assert.equal(statistics({normal:5,recovery:2,retry:1}),'正常请求 5 · 恢复 2 · 重试 1');
+});

@@ -118,6 +118,7 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     await verifyPage.waitForFunction(() => document.querySelector('#read-stage').textContent === '目标顺序核对' && document.querySelector('#read-folder').textContent === 'UP聚合-2' && document.querySelector('#read-folder-count').textContent === '200 / 500 条');
     assert.equal(await verifyPage.locator('#read-folder').innerText(), 'UP聚合-2');
     assert.equal(await verifyPage.locator('#read-current').getAttribute('aria-valuenow'), '40');
+    assert.match(await verifyPage.locator('#read-time').innerText(), /预计剩余 约.*正常请求.*恢复.*重试/);
     assert.equal(await verifyPage.locator('#read-overall').getAttribute('aria-valuenow'), '70');
     assert.match(await verifyPage.locator('#read-count').innerText(), /1 \/ 2/);
     assert.match(await verifyPage.locator('#read-page').innerText(), /10 页/);

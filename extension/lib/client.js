@@ -3,14 +3,14 @@ import { normalizeMedia } from './planner.js';
 import { scan } from './pagination.js';
 const ROOT = 'https://api.bilibili.com/x/v3/fav/';
 export class BiliClient {
-  constructor(queue, checkSession) { this.queue = queue; this.checkSession = checkSession; this.pageSize = 100; }
-  async request(path, { params, form } = {}) {
+  constructor(queue, checkSession) { this.queue = queue; this.checkSession = checkSession; this.pageSize = 100; this.strategies = new Map(); }
+  async request(path, { params, form, recovery } = {}) {
     const url = ROOT + path + (params ? '?' + new URLSearchParams(params) : '');
-    const action = () => this.queue.request(url, async () => {
+    const action = attempt => this.queue.request(url, async () => {
       const session = await this.checkSession();
       if (form) return { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, body: new URLSearchParams({ ...form, csrf: session.csrf, ...(form.csrf_token !== undefined ? { csrf_token: session.csrf } : {}) }).toString() };
       return { method: 'GET', headers: { Accept: 'application/json' } };
-    });
+    }, attempt ? 'retry' : recovery ? 'recovery' : 'normal');
     return form ? action() : this.queue.read(action);
   }
   async folders(uid) {
@@ -21,14 +21,14 @@ export class BiliClient {
     if (data.list.some(f => !/^\d+$/.test(String(f.id)) || !f.id)) throw new Error('收藏夹 ID 返回异常。');
     return data.list.map(f => ({ id: String(f.id), title: String(f.title), count: Number(f.media_count) || 0 }));
   }
-  async page(folder, pn = 1, requested = this.pageSize) {
+  async page(folder, pn = 1, requested = this.pageSize, recovery = false) {
     let data;
     try {
-      data = await this.request('resource/list', { params: { media_id: folder.id, pn: String(pn), ps: String(requested), keyword: '', order: 'mtime', type: '0', tid: '0', platform: 'web' } });
+      data = await this.request('resource/list', { recovery, params: { media_id: folder.id, pn: String(pn), ps: String(requested), keyword: '', order: 'mtime', type: '0', tid: '0', platform: 'web' } });
     } catch (error) {
       if (pn !== 1 || requested <= 20 || !error.rejected || error.code !== -400 || error.rateLimited) throw error;
       this.pageSize = 20;
-      return this.page(folder, 1);
+      return this.page(folder, 1, 20, true);
     }
     const count = Number(data?.info?.media_count);
     if (!data?.info || !Number.isInteger(count) || count < 0 || (data.medias != null && !Array.isArray(data.medias))) throw new Error(`收藏夹“${folder.title}”返回数据异常，已停止读取。`);

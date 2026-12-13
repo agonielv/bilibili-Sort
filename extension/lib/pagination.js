@@ -3,10 +3,12 @@ export class PaginationError extends Error {}
 const key = item => item.id + ':' + item.type;
 export async function scan(client, folder, notify = () => {}, { gaps } = {}) {
   const items = [], seen = new Set();
-  let expected, size = client.pageSize, offset = 0, probes = 20, repairs = 0;
+  const strategy = client.strategies.get(folder.id);
+  const narrow = new Set(strategy?.narrow);
+  let expected, size = strategy?.size || client.pageSize, offset = 0, probes = 20, repairs = 0;
   const progress = (page, action) => notify({ folder, page, read: items.length, expected, action });
-  async function fetchAt(start, width) {
-    const result = await client.page(folder, start / width + 1, width);
+  async function fetchAt(start, width, recovery = true) {
+    const result = await client.page(folder, start / width + 1, width, recovery);
     if (expected !== undefined && expected !== result.count)
       throw Error('收藏夹“' + folder.title + '”在读取期间发生变化，请重新生成预览。');
     expected = result.count;
@@ -36,8 +38,11 @@ export async function scan(client, folder, notify = () => {}, { gaps } = {}) {
     if (!duplicate(rows) && matched !== rows.length) throw error;
     return verified;
   }
+  let retryWindow = false;
   for (let step = 0; step < 1000; step++) {
-    const result = await fetchAt(offset, size);
+    const local = size === 20 && narrow.has(offset - offset % 20);
+    const result = await fetchAt(offset, local ? 10 : size, retryWindow);
+    retryWindow = false;
     let rows = result.items;
     size = result.pageSize;
     // Accept the standard clamp provisionally. Other short lengths are
@@ -50,7 +55,7 @@ export async function scan(client, folder, notify = () => {}, { gaps } = {}) {
       const error = failure(pn, rows, repeated);
       if (size < 10 || ++repairs > 12) throw error;
       progress(pn, (repeated ? '分页重复' : '分页缺项') + '，正在自动核对异常区间');
-      if (size === 100) { size = 20; continue; }
+      if (size === 100) { size = 20; retryWindow = true; continue; }
       const verified = [];
       for (let i = offset; i < offset + count; i += 10) {
         const n = Math.min(10, expected - i);
@@ -60,14 +65,17 @@ export async function scan(client, folder, notify = () => {}, { gaps } = {}) {
       }
       rows = verified;
       if (duplicate(rows)) throw error;
-      size = 10;
+      if (size === 20) narrow.add(offset);
+      if (repairs >= 3) size = 10;
     } else if (offset + count === expected && result.more) throw failure(pn, rows, true);
     for (const item of rows) { seen.add(key(item)); items.push(item); }
     offset += count;
+    if (size === 10 && offset % 20 === 0 && repairs < 3 && narrow.has(offset - 20)) size = 20;
     progress(pn, repairs ? '已核对异常区间 · 未核实 ' + (gaps?.length || 0) + ' 条' : '');
     if (offset === expected) {
       if (items.length + (gaps?.length || 0) !== expected) throw failure(pn, rows, false);
       if (!repairs && size === 20) client.pageSize = size;
+      if (size >= 10 && !gaps?.length) client.strategies.set(folder.id, { size: narrow.size && repairs < 3 ? 20 : size, narrow });
       return items;
     }
   }

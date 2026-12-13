@@ -6,8 +6,11 @@ const RISK_CODES = new Set([-352, -412, -509, 429]);
 export class RequestQueue {
   constructor({ fetcher = (...args) => globalThis.fetch(...args), now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), storage, interval = 1200, timeout = 30000 }) {
     Object.assign(this, { fetcher, now, sleep, storage, interval, timeout });
+    this.resetStats();
     this.tail = Promise.resolve(); this.lastAt = -Infinity; this.cooldownUntil = 0;
   }
+  resetStats() { this.stats = { normal: 0, recovery: 0, retry: 0 }; }
+  get requests() { return this.stats.normal + this.stats.recovery + this.stats.retry; }
   async cooldown() {
     const saved = Number(await this.storage.get(COOLDOWN_KEY));
     if (Number.isFinite(saved)) this.cooldownUntil = Math.max(this.cooldownUntil, saved);
@@ -26,7 +29,7 @@ export class RequestQueue {
     catch { return new ApiError('B 站触发限流，且无法保存冷却状态。请停止使用扩展并等待服务恢复。', { rateLimited: true, retryable: false }); }
     return this.cooldownError(details);
   }
-  request(url, makeInit) {
+  request(url, makeInit, category = 'normal') {
     const result = this.tail.then(async () => {
       if (await this.cooldown() > this.now()) throw this.cooldownError();
       const wait = this.interval - (this.now() - this.lastAt);
@@ -38,6 +41,7 @@ export class RequestQueue {
       const timer = setTimeout(() => controller.abort(), this.timeout);
       this.lastAt = this.now();
       try {
+        this.stats[category]++;
         const response = await this.fetcher(url, { ...init, credentials: 'include', signal: controller.signal });
         if ([412, 429].includes(response.status)) throw await this.block(response.headers.get('Retry-After'), { status: response.status });
         if (!response.ok) throw new ApiError(`B 站接口返回 HTTP ${response.status}。${write ? '该写入是否生效尚不确定，请核对收藏夹后再操作。' : '请稍后再试。'}`, { status: response.status, retryable: !write && response.status >= 500, ambiguousWrite: write });
@@ -59,7 +63,7 @@ export class RequestQueue {
   }
   async read(action) {
     for (let attempt = 0; ; attempt++) {
-      try { return await action(); }
+      try { return await action(attempt); }
       catch (error) {
         if (!error.retryable || attempt >= 2) throw error;
         await this.sleep(1000 * 2 ** attempt);
