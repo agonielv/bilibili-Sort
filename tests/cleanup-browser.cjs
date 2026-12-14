@@ -20,7 +20,7 @@ const root = path.resolve(__dirname, '../extension');
         { id: 12, title: '动画', items: [] },
         { id: 13, title: '电影', items: [{ id: 4, attr: 9 }] }
       ];
-      if (mode === 'empty') folders.push({id:14,title:'默认收藏夹',items:[]},{id:15,title:'动画',items:[]},{id:16,title:'电影',items:[]});
+      if (mode === 'empty') folders.push({id:14,title:'默认收藏夹',items:[]},{id:15,title:'动画',items:[]},{id:16,title:'电影',items:[]},...Array.from({length:10},(_,i)=>({id:20+i,title:'旧夹'+i,items:[]})));
       let uid = '123', resourceReads = 0, releaseWrite;
       const writeGate = new Promise(resolve => { releaseWrite = resolve; });
       await context.exposeBinding('mockExtension', (_source, action, value) => {
@@ -92,7 +92,19 @@ const root = path.resolve(__dirname, '../extension');
       await page.locator('#folders-open').click();
       if (mode === 'empty') {
         await page.click('#empty-open');
-        assert.equal(await page.locator('#empty-list input').count(),3);
+        assert.equal(await page.locator('#empty-list input').count(),13);
+        const all = page.locator('#empty-all');
+        assert.equal(await all.count(),1);
+        await all.click();
+        assert.equal(await page.locator('#empty-list input:checked').count(),13);
+        assert.equal(await page.innerText('#empty-confirm'),'确认删除 13 个');
+        await page.uncheck('#empty-list input[value="29"]');
+        assert.equal(await all.evaluate(el=>el.indeterminate),true);
+        await all.click();
+        assert.equal(await page.locator('#empty-list input:checked').count(),13);
+        await all.click();
+        assert.equal(await page.locator('#empty-list input:checked').count(),0);
+        assert.deepEqual(writes,[]);
         assert.equal(await page.locator('#empty-confirm').isDisabled(),true);
         await page.check('#empty-list input[value="12"]');
         await page.click('#empty-close');
@@ -109,10 +121,12 @@ const root = path.resolve(__dirname, '../extension');
         saved.delete('resume:123');
         await page.click('#empty-open');
         assert.equal(await page.locator('#empty-list input:checked').count(),0);
+        assert.equal(await all.isChecked(),false);
         await page.check('#empty-list input[value="12"]');
         await page.check('#empty-list input[value="15"]');
         await page.click('#empty-confirm');
         await page.waitForFunction(()=>document.querySelector('#empty-close').textContent==='关闭');
+        assert.equal(await all.isDisabled(),true);
         assert.match(await page.innerText('#empty-summary'),/确认删除 1 \/ 2/);
         assert.match(await page.innerText('#empty-list'),/跳过/);
         await page.click('#empty-close');

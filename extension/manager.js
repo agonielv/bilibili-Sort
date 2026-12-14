@@ -551,6 +551,12 @@ $('empty-open').onclick = () => {
     row.append(label, result);
     return { folder, row, check, result };
   });
+  const all = $('empty-all');
+  all.disabled = !rows.length;
+  all.onchange = () => {
+    for (const {check} of rows) check.checked = all.checked;
+    update();
+  };
   $('empty-list').replaceChildren(...rows.map(r => r.row));
   function update() {
     let count = 0;
@@ -558,6 +564,8 @@ $('empty-open').onclick = () => {
       result.textContent = check.checked ? '待核对' : '未选择';
       if (check.checked) count++;
     }
+    all.checked = count > 0 && count === rows.length;
+    all.indeterminate = count > 0 && count < rows.length;
     summary.textContent = rows.length ? '已选 ' + count + ' / ' + rows.length + ' 个候选空夹' : '当前没有可选空夹。';
     submit.disabled = !count;
     submit.textContent = count ? '确认删除 ' + count + ' 个' : '确认删除';
@@ -571,6 +579,7 @@ $('empty-open').onclick = () => {
     if (busy || !chosen.length || submit.hidden) return;
     submit.hidden = true;
     close.disabled = true;
+    all.disabled = true;
     for (const {check} of rows) check.disabled = true;
     summary.focus();
     try {

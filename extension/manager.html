@@ -39,7 +39,8 @@
 <dialog id="empty-dialog" class="confirm-card" aria-labelledby="empty-title" aria-describedby="empty-warning">
 <h2 id="empty-title">删除空收藏夹</h2>
 <p id="empty-warning" class="warning">删除无法撤销，确认会清除整理预览。查空与删除分两步，期间新增的收藏可能被删除。请勿同时修改收藏。确认后逐夹核对，非空或无法确认的收藏夹不会提交删除。</p>
-<div class="confirm-sources"><h3>全部目录中显示为 0 条的收藏夹</h3><ul id="empty-list"></ul></div>
+<label class="empty-all-label"><input type="checkbox" id="empty-all" aria-controls="empty-list">全选候选空夹</label>
+<div class="confirm-sources"><ul id="empty-list"></ul></div>
 <p id="empty-summary" role="status" tabindex="-1"></p>
 <div class="confirm-actions"><button id="empty-close" class="glass-button" data-close="empty-dialog" autofocus>取消</button><button id="empty-confirm" class="glass-button" disabled>确认删除</button></div>
 </dialog>

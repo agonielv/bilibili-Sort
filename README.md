@@ -1,6 +1,6 @@
 # Bilibili 收藏夹整理
 
-![Version](https://img.shields.io/badge/Version-2.2.0-0069D2)
+![Version](https://img.shields.io/badge/Version-2.2.1-0069D2)
 ![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4)
 ![Edge](https://img.shields.io/badge/Edge-116%2B-0078D7)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-34A853)
@@ -124,7 +124,7 @@
 
 ### 本地安装（当前方式）
 
-推荐从 [最新发行版](https://github.com/agonielv/bilibili-favorites-organizer/releases/latest) 的资源下载扩展 ZIP 并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-2.2.0.zip` 后解压安装。
+推荐从 [最新发行版](https://github.com/agonielv/bilibili-favorites-organizer/releases/latest) 的资源下载扩展 ZIP 并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-2.2.1.zip` 后解压安装。
 
 - 使用仓库源码：选择解压后的 **`extension/` 目录**。
 - 使用打包产物：选择解压后**直接包含 `manifest.json` 的目录**。
@@ -244,13 +244,13 @@ HTTP 412 / 429 或识别到接口风控时，扩展立即停止，至少冷却 6
 
 </details>
 
-### v2.2.0 操作与结果
+### v2.2.1 操作与结果
 
 - **批量排序** 在首页完整原始目录框选或勾选多个收藏夹，拖动任意已选行的 ⠿ 到插入线位置。按 Esc 取消拖动。也可以直接点“批量排序”，从完整目录再次框选、勾选或移至顶部与底部。筛选外已选项也会带入，弹窗内修改勾选不会改变首页整理范围。
 - 非连续项按原相对顺序成组移动，默认夹固定。拖动未选行只移动该行。可以继续调整、还原或取消。点“保存到 B 站”后核对完整目录，提交一次并回读核实。保存不会移动视频，会清除旧整理预览，并影响后续重复副本优先级和名称继承。接口响应不明时不会重新提交，请刷新目录核对。
 - 目录上的名称和数量排序仍然只改变本地显示。
 
-- **删除空夹** 在首页收藏夹目录顶部。连接后点击，按名称和 ID 单独勾选，确认后逐个核对。候选列表来自全部目录，默认不勾选，不沿用整理范围。整理完成后也可使用，不自动删除。
+- **删除空夹** 在首页收藏夹目录顶部。连接后点击，按名称和 ID 勾选或点击“全选候选空夹”，再次点击取消全选。确认后逐个核对。候选列表来自全部目录，默认不勾选，不沿用整理范围。整理完成后也可使用，不自动删除。
 - 目录、详情及内容页必须一致显示为空。失效视频、重复副本均算内容。无法确认则跳过或停止。关闭页面或响应不明后请刷新目录核实，不自动重发删除。未完成的整理需先处理恢复记录。
 - 删除不可撤销。接口不支持服务器端条件删除，核对和删除之间仍有时间差。请勿在操作期间修改收藏。确认后旧预览会清除。
 
@@ -312,9 +312,9 @@ npm run benchmark
 npm run pack
 ```
 
-打包产物位于 `dist/bilibili-favorites-organizer-2.2.0.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
+打包产物位于 `dist/bilibili-favorites-organizer-2.2.1.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
 
-[下载最新成品包 v2.2.0](packages/bilibili-favorites-organizer-2.2.0.zip)
+[下载最新成品包 v2.2.1](packages/bilibili-favorites-organizer-2.2.1.zip)
 
 项目已安装 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) 到 `.agents/skills/ui-ux-pro-max/`，用于后续界面与交互工作；技能不进入扩展成品包。
 另已安装 Superpowers、Matt Pocock Skills、Karpathy Guidelines 和 Taste Skill，共新增 44 个正式开发技能。来源、版本、使用方式及校验说明见 [已安装技能](docs/installed-skills.md)。
