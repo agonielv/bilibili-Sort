@@ -87,7 +87,10 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     // Hidden selections survive; the selected-only filter stays stable during dragging.
     await clear(); await page.locator('#search').fill('来源 40'); await page.locator('.folder-row input').check();
     await page.locator('#search').fill('来源 0'); await beginRange(0, 1); await endRange();
-    assert.deepEqual(shared.get('selection:123').sort(), ['10', '11', '49']);
+    assert.deepEqual(await checked(), ['10', '11']);
+    // Read through the asynchronous storage bridge after the pointer-up write.
+    const persisted = await page.evaluate(() => chrome.storage.local.get('selection:123'));
+    assert.deepEqual(persisted['selection:123'].sort(), ['10', '11', '49']);
     assert.match(await page.locator('#hidden-selection-text').innerText(), /1 个/);
     await page.locator('#search').fill(''); await page.locator('[data-filter=selected]').click();
     await beginRange(0, 1, 'Control'); assert.equal(await page.locator('.folder-row').count(), 3);

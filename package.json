@@ -1,6 +1,6 @@
 {
   "name": "bilibili-favorites-organizer",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,6 +9,7 @@
     "test:naming": "node tests/naming-browser.cjs",
     "test:progress": "node tests/progress-browser.cjs",
     "test:selection": "node tests/folder-selection-browser.cjs",
+    "benchmark:speed": "node tests/speed-benchmark.mjs",
     "benchmark": "node tests/transfer-benchmark.mjs",
     "benchmark:recovery": "node tests/recovery-benchmark.mjs",
     "pack": "python3 tools/package-extension.py"

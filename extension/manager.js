@@ -1,3 +1,5 @@
+import { packPlan, unpackPlan } from './lib/task-state.js';
+import { previewPages, clearPreview } from './lib/preview-store.js';
 import { cleanSelected, comparison } from './lib/cleanup.js';
 import { summary as reportRows } from './lib/report.js';
 import { estimate, statistics } from './lib/progress.js';
@@ -27,7 +29,20 @@ let readTracker = null, readPhase = null, readState = 'running';
 let verifiedTargets = new Map();
 let folderSelection;
 let lastFolderAnnouncement = 0;
+let unpause, pauseGate;
+function resumeRequests() {
+  unpause?.();
+  pauseGate = unpause = null;
+  $('pause').textContent = '暂停任务';
+}
+$('pause').onclick = () => {
+  if (pauseGate) return resumeRequests();
+  pauseGate = new Promise(resolve => { unpause = resolve; });
+  $('pause').textContent = '继续任务';
+  status('当前请求结束后暂停，继续时保留本次进度。');
+};
 const client = new BiliClient(queue, async () => {
+  if (pauseGate) await pauseGate;
   if (!activeSession || identityDirty) throw new Error('登录状态已变化，请重新连接并生成预览。');
   return assertSession(activeSession);
 });
@@ -196,6 +211,8 @@ async function task(action) {
       return action(activeSession);
     });
   } finally {
+    resumeRequests();
+    $('pause').hidden = true;
     activeSession = null; setBusy(false);
     if (identityDirty) resetIdentity();
   }
@@ -376,7 +393,7 @@ async function connect() {
     const loaded = await client.folders(session.uid), previous = await storage.get('selection:' + session.uid);
     cache.clear(session.uid); snapshot = null; plan = null; lastTask = null; taskReadback = null; metadataStale = false;
     client.strategies.clear(); anomalies.clear(); connectedUid = session.uid; folders = loaded;
-    showRecovery(await storage.get('resume:' + connectedUid));
+    showRecovery(await loadTask('resume:' + connectedUid));
     const interrupted = await storage.get('cleanup:' + session.uid);
     $('cleanup-history').hidden = !interrupted;
     if (interrupted) {
@@ -400,16 +417,19 @@ async function generate(force = false) {
   await task(async session => {
     if (session.uid !== connectedUid) throw new Error('账号已变化，请重新连接。');
     const sources = folders.filter(folder => selected.has(folder.id));
+    $('pause').hidden = false;
+    if (force) await clearPreview(session.uid);
     const cached = new Map(sources.flatMap(source => {
       const entry = cache.peek(session.uid, source.id); return entry ? [[source.id, entry.items.length]] : [];
     }));
     if (cached.size < sources.length) beginReadProgress('preview', sources, cached); else clearReadProgress();
     const isolated = [];
-    collected = await cache.collect(session.uid, sources, async folder => {
+    collected = await cache.collect(session.uid, sources, async (folder, onRestore) => {
       let items;
       const gaps = [];
       anomalies.delete(folder.id);
-      try { items = await client.resources(folder, pageProgress, { gaps }); }
+      const store = previewPages(session.uid, folder);
+      try { items = await client.resources(folder, pageProgress, { gaps, store, onRestore }); }
       catch (error) {
         if (!(error instanceof PaginationError)) throw error;
         isolated.push(folder);
@@ -459,7 +479,7 @@ function renderPlan() {
   $('partial-note').textContent = plan.warning;
   $('duplicate-note').hidden = !plan.retainedItems.length;
   $('duplicate-note').textContent = duplicateSummary(plan);
-  $('sample-time').textContent = `最早来源读取于 ${time(snapshot.at)} · 本次预览生成于 ${time(snapshot.completedAt)}。预览不按时长过期；执行前重新核对来源内容。`;
+  $('sample-time').textContent = `最早来源读取于 ${time(snapshot.at)} · 本次预览生成于 ${time(snapshot.completedAt)}。近期预览可直接复用，异常来源单独核对。`;
   $('unavailable-summary').hidden = !plan.skippedItems.length;
   $('unavailable-summary').textContent = `共读取 ${format(plan.recordCount)} 条收藏，其中 ${format(plan.itemCount)} 条视频将移动，${format(plan.skippedItems.length)} 条已失效${plan.retainedItems.length ? `，另有 ${format(plan.retainedItems.length)} 条重复收藏记录` : ''}。失效收藏保留在原夹，不参与分组、移动或删除。`;
   $('unavailable-details').hidden = !plan.skippedItems.length;
@@ -557,6 +577,7 @@ async function executeCleanup(uid, sources, rows) {
       }
       clearReadProgress();
       snapshot = null; plan = null; taskReadback = null; lastTask = null;
+      await clearPreview(uid);
       cache.clear(uid); metadataStale = true;
       setStage('selection', false);
       const previousCleanup = await storage.get('cleanup:' + uid);
@@ -597,7 +618,7 @@ function review() {
   if (!fresh() || !plan?.itemCount) throw new Error('预览已失效或没有可移动的视频，请检查来源并重新生成预览。');
   const r = plan.rules; fillSourceList($('confirm-sources'), snapshot);
   $('confirm-title').textContent = `确认移动 ${format(plan.itemCount)} 条？`;
-  $('confirm-summary').textContent = `${selected.size} 个来源 · ${format(plan.itemCount)} 条可移动视频 → ${plan.chunks.length} 个${r.privacy === 'private' ? '私密' : '公开'}收藏夹。${plan.skippedItems.length ? `另有 ${format(plan.skippedItems.length)} 条失效收藏保留在原夹，不会删除。` : ''}执行前将重新读取并核对来源，期间不会创建或移动。`;
+  $('confirm-summary').textContent = `${selected.size} 个来源 · ${format(plan.itemCount)} 条可移动视频 → ${plan.chunks.length} 个${r.privacy === 'private' ? '私密' : '公开'}收藏夹。${plan.skippedItems.length ? `另有 ${format(plan.skippedItems.length)} 条失效收藏保留在原夹，不会删除。` : ''}执行时复用两小时内的预览，检查账号、目录名称及数量。请勿同时修改收藏，同数量替换可能无法提前发现。`;
   $('confirm-summary').textContent += duplicateSummary(plan) + (plan.warning ? "仅整理已核实视频。" + plan.warning : "");
   $('confirm-naming').hidden = plan.rules.naming !== 'inherit';
   $('confirm-naming-summary').textContent = namingSummary(plan);
@@ -634,7 +655,7 @@ function executionProgress(state) {
   else if (state.reading) {
     const reading = state.reading;
     if (readPhase !== reading.kind || !readTracker || (reading.kind === 'positions' && reading.step === 'start')) {
-      const folders = reading.kind === 'targets' ? state.created : reading.kind === 'positions' ? [reading.source] : taskReadback.sources;
+      const folders = reading.kind === 'targets' ? state.created : reading.kind === 'positions' ? [reading.source] : reading.scope || taskReadback.sources;
       beginReadProgress(reading.kind, folders, reading.kind === 'targets' ? verifiedTargets : new Map());
     }
     readTracker.update(state.reading); renderReadProgress(); if (state.reading.action) $("read-note").textContent = state.reading.action;
@@ -674,6 +695,14 @@ function updateExecutionMeta() {
   $('task-time').textContent = statistics(queue.stats) + (['完成','任务已停止'].includes(lastTask.phase) ? '' : ' · 预计剩余 ' + eta);
   $('execution-meta').textContent = `已用时 ${formatDuration((Date.now() - taskStarted) / 1000)} · 移动请求 ${lastTask.moveRequests || 0} 次${lastTask.sourceRenamed?.length ? ` · 旧夹已改名 ${lastTask.sourceRenamed.length} 个` : ''}`;
 }
+async function loadTask(key) {
+  const entry = await storage.get(key);
+  if (!entry) return null;
+  entry.plan = unpackPlan(entry.plan);
+  const progress = await storage.get(key + ':progress');
+  if (progress?.id === entry.id) entry.state = progress.state;
+  return entry;
+}
 let interruption;
 function showRecovery(record) {
   interruption = record;
@@ -686,14 +715,14 @@ $('discard').onclick = guarded(async () => {
   const key = 'resume:' + connectedUid;
   await exclusive(async () => {
     if ((await storage.get(key))?.id !== interruption.id) throw Error('记录已变化，请刷新列表。');
-    await storage.set(key, null);
+    await chrome.storage.local.set({ [key]: null, [key + ':progress']: null });
     showRecovery(null);
   });
 });
 $('resume').onclick = guarded(async () => {
   const { plan, state } = interruption;
   if (confirm('按原计划恢复整理？核对通过后将继续改名、创建或移动。\n' +
-      ruleSummary(plan.rules) + '\n来源：' + plan.sources.map(f => f.title).join('、') +
+      '近期已核对目标将检查数量和首页，未完成目标会完整核对。请确保没有同时修改收藏。\n' + ruleSummary(plan.rules) + '\n来源：' + plan.sources.map(f => f.title).join('、') +
       '\n目标：' + plan.chunks.map(c => c.name).join('、') +
       (state.buffer ? '\n中转：' + state.buffer.title : ''))) await execute(interruption);
 });
@@ -722,16 +751,25 @@ async function execute(record = null) {
       if (session.uid !== originalSnapshot.uid || (!record && !fresh(originalSnapshot))) throw new Error('账号或预览已变化，请重新生成。');
       snapshot = null; cache.clear(connectedUid); metadataStale = true;
       const key = 'resume:' + session.uid;
-      const previous = await storage.get(key);
+      const previous = await loadTask(key);
       if (previous?.id !== record?.id) {
         showRecovery(previous);
         throw Error('请刷新并处理原任务记录后再继续。');
       }
+      $('pause').hidden = false;
       const id = crypto.randomUUID();
+      let initial = true;
       const checkpoint = async state => {
         const entry = { id, at: record?.at || taskStarted, plan: approved, state };
-        await storage.set(key, entry);
-        showRecovery(entry);
+        if (initial) {
+          await storage.set(key, { ...entry, plan: packPlan(approved) });
+          initial = false;
+          await clearPreview(session.uid);
+        } else {
+          await storage.set(key + ':progress', { id, state });
+        }
+        interruption = entry;
+        $('recovery').hidden = true;
       };
       const approve = folder => confirm('上次创建结果不明。发现唯一新增空夹“' + folder.title + '”（ID ' + folder.id + '）。确认它属于本次任务并继续使用？');
       let lastLocations;
@@ -743,9 +781,9 @@ async function execute(record = null) {
           lastLocations = signature;
         }
       }
-      const result = await executePlan(client, approved, { approve, checkpoint, resume: record?.state, onProgress: updateProgress,
+      const result = await executePlan(client, approved, { previewAt: originalSnapshot.at, approve, checkpoint, resume: record?.state, onProgress: updateProgress,
         assertFresh: async () => { if (identityDirty) throw new Error('登录状态已变化，已停止任务。'); await assertSession(session); } });
-      await storage.set(key, null);
+      await chrome.storage.local.set({ [key]: null, [key + ':progress']: null });
       showRecovery(null);
       folders = result.folders; metadataStale = false;
       executionProgress({ ...result, partial: !!approved.warning, phase: '完成', detail: `已移动并核对 ${format(result.verified)} 条，共 ${format(result.moveRequests)} 次移动请求（含中转和校正）。${result.retained ? ` ${format(result.retained)} 条重复收藏记录已保留在原夹。` : ''}${result.skipped ? ` ${format(result.skipped)} 条失效收藏已保留在原夹，未删除。` : ''}${result.buffer ? ` 空私密中转夹“${result.buffer.title}”已保留，可在 B 站自行删除。` : ''}` });
@@ -762,6 +800,7 @@ async function execute(record = null) {
     });
   } catch (error) {
     const stopped = { ...(error.state || lastTask), phase: '任务已停止', detail: error.message };
+    if (connectedUid === taskUid) showRecovery(interruption);
     executionProgress(stopped);
     renderReport(approved, stopped, false);
     renderLocations(stopped, sources);
@@ -858,6 +897,7 @@ for (const id of ['directory-dialog', 'rules-dialog']) $(id).addEventListener('c
 $('source-dialog').addEventListener('close', () => $('selection').append($('source-detail')));
 $('clear-settings').onclick = guarded(async () => {
   if (busy) return;
+  await clearPreview();
   const all = await chrome.storage.local.get(null);
   await chrome.storage.local.remove(Object.keys(all).filter(key => key === 'rules' || key.startsWith('selection:')));
   clearReadProgress(); applyRules(DEFAULT_RULES); selected.clear(); cache.clear(connectedUid); snapshot = null; plan = null; lastTask = null; taskReadback = null;
@@ -871,7 +911,7 @@ window.addEventListener('focus', () => { queue.cooldown().then(updateCooldown).c
 chrome.storage.onChanged?.addListener((changes, area) => { if (area === 'local' && changes[COOLDOWN_KEY]) { queue.cooldownUntil = Number(changes[COOLDOWN_KEY].newValue) || 0; updateCooldown(); } });
 chrome.cookies.onChanged.addListener(({ cookie }) => {
   if (!(cookie.domain === 'bilibili.com' || cookie.domain.endsWith('.bilibili.com')) || !['DedeUserID', 'bili_jct'].includes(cookie.name)) return;
-  identityDirty = true; snapshot = null; plan = null; cache.clear(null);
+  resumeRequests(); identityDirty = true; snapshot = null; plan = null; cache.clear(null);
   if (!busy) resetIdentity(); else status('登录状态已变化，任务将在下一次请求前停止。');
 });
 (async () => {

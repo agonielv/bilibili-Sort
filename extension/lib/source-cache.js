@@ -1,6 +1,6 @@
 // Read-only video data stays in this page. Changing the batch scope never writes
 // to Bilibili. Reads and previews have no wall-clock deadline: a large scan may
-// take longer than ten minutes. The runner revalidates sources before any write.
+// take longer than ten minutes. The runner checks the directory and revalidates stale or suspect sources.
 export class SourceCache {
   constructor({ now = () => Date.now() } = {}) {
     this.now = now; this.owner = null; this.entries = new Map(); this.generation = 0;
@@ -17,9 +17,10 @@ export class SourceCache {
     for (const source of sources) {
       let entry = this.peek(uid, source.id);
       if (!entry) {
-        const items = await load(source);
+        let originalTime;
+        const items = await load(source, at => { originalTime = at; });
         if (generation !== this.generation || uid !== this.owner) throw new Error('账号或读取状态已变化，请重新连接。');
-        entry = { items, at: this.now() }; this.entries.set(String(source.id), entry); loaded++;
+        entry = { items, at: originalTime ?? this.now() }; this.entries.set(String(source.id), entry); loaded++;
       }
       entries.push(entry);
     }

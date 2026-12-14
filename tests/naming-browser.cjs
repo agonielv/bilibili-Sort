@@ -29,7 +29,7 @@ const media = id => ({ id, type: 2, title: `视频${id}`, pubtime: id, upper: { 
         if (action === 'message') return { ok: true };
       });
       await context.addInitScript(() => {
-        let clock = Date.now(); Date.now = () => clock; window.advanceNamingClock = () => { clock += 1500; };
+        let clock = Date.now(); Date.now = () => clock; window.advanceNamingClock = (delta = 1500) => { clock += delta; };
         window.chrome = { storage: { local: { get: key => window.testExtension('get',key), set: value => window.testExtension('set',value) } },
           cookies: { get: value => window.testExtension('cookie',value), onChanged: { addListener() {} } }, runtime: { sendMessage: value => window.testExtension('message',value) }, tabs: { create: async () => ({id:1}) } };
       });
@@ -114,6 +114,7 @@ const media = id => ({ id, type: 2, title: `视频${id}`, pubtime: id, upper: { 
         await page.locator('#cancel').click();await page.setViewportSize({width:1440,height:1080});
       }
       overlap = scenario.name === 'overlap-preflight';
+      if (overlap) await page.evaluate(()=>window.advanceNamingClock(86400000));
       await page.locator('#review').click();await page.locator('#execute').click();
       if(scenario.ambiguous) {
         await page.waitForFunction(()=>document.querySelector('#execution-title').textContent==='任务已停止');

@@ -405,3 +405,24 @@ test('partial report separates unread records and isolated folders from verified
   assert.equal(rows['来源归属核对'],'仅已核实范围通过');
   assert.equal(Object.fromEntries(summary(plan,{verified:1},false))['来源归属核对'],'未完成');
 });
+for(const changed of [false,true]) test('resume page scan with boundary changed = '+changed,async()=>{
+  const pages=[], calls=[];
+  const store={read:async()=>[...pages],write:async page=>pages.push(structuredClone(page)),clear:async()=>{pages.length=0;}};
+  let interrupted=true;
+  const t=transport(({url})=>{
+    const pn=Number(url.searchParams.get('pn')), width=Math.min(20,+url.searchParams.get('ps'));
+    calls.push(pn);
+    if(interrupted && pn===5) return response({}, {code:-403});
+    const medias=Array.from({length:width},(_,i)=>({id:(pn-1)*width+i+1}));
+    if(changed && !interrupted && pn===4) medias[0].id=999;
+    return response({info:{media_count:120},medias,has_more:pn<6});
+  });
+  const folder={id:'10',title:'夏梦',count:120};
+  await assert.rejects(t.client.resources(folder,undefined,{store}));
+  assert.equal(pages.length,4);
+  interrupted=false; calls.length=0;
+  const result=await t.client.resources(folder,undefined,{store});
+  assert.equal(result.length,120);
+  assert.deepEqual(calls,changed?[4,1,2,3,4,5,6]:[4,5,6]);
+  assert.equal(result[60].id,changed?'999':'61');
+});

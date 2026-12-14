@@ -13,18 +13,22 @@ function groupsBySource(items) {
   for (const item of items) { if (!groups.has(item.sourceId)) groups.set(item.sourceId, []); groups.get(item.sourceId).push(item); }
   return [...groups].map(([sourceId, items]) => ({ sourceId, items }));
 }
-export function shouldStage(items) {
+export function shouldStage(items, proven = false, pageSize = 20) {
   if (items.length < 40) return false;
   const direct = moveOperations(items, 100).length;
   const grouped = groupsBySource(items).reduce((n, op) => n + Math.ceil(op.items.length / 100), 0);
-  // Includes extra buffer membership scans, writes and conservative startup overhead.
-  return 2 * direct > (2 * (grouped + Math.ceil(items.length / 100)) + Math.ceil(items.length / 20) + 8) * 1.15;
+  // First collection checks all buffer pages. Subsequent collections need
+  // an empty check, a count check and an empty check after the final move.
+  const overhead = proven ? 3 : Math.ceil(items.length / pageSize) + 8;
+  return direct > grouped + Math.ceil(items.length / 100) + overhead;
 }
 class UnsupportedBatch extends Error {}
 export class TransferEngine {
   constructor(client, state, { save = async () => {}, assertFresh, onProgress, reservedNames, reservedIds }) {
     Object.assign(this, { client, state, save, assertFresh, onProgress, reservedNames, reservedIds });
     this.orderBulk = true; this.sizeIndex = 0; this.membershipCap = 100; this.orientation = 'write';
+    this.provenBatch = 0;
+    this.provenStaging = false;
     this.buffer = state.buffer; this.looseIndex = 0;
   }
   notify(phase, detail) { this.state.phase = phase; this.onProgress({ ...this.state, detail }); }
@@ -50,8 +54,11 @@ export class TransferEngine {
     this.state.pending = items.length;
     this.state.moveRequests++;
     if (items.length > 1) this.state.batchRequests++;
+    this.state.batch = { sourceId, targetId: target.id, ids: keys(items) };
+    await this.save();
     await this.client.move({ sourceId, items: ordered && this.orientation === 'display' ? [...items].reverse() : items }, target.id);
     this.state.pending = 0;
+    this.state.batch = null;
   }
   async ensureBuffer() {
     if (this.buffer) return this.buffer;
@@ -135,7 +142,7 @@ export class TransferEngine {
         await this.looseOperation(op.sourceId, destination, op.items.slice(start, start + size), allowed, attempt);
         transferred += size;
         this.notify('批量转移', `${destination.title} · 已提交 ${transferred}/${expected.length - base.length} 条，随后核对实际归属。`);
-        if (size > 1) {
+        if (size > 1 && !this.provenStaging) {
           const head = await this.head(destination);
           if (head.items.some(item => !allowed.has(resourceKey(item)))) throw new Error('中转夹出现计划外内容，已停止。');
           if (head.count !== base.length + transferred) {
@@ -150,6 +157,15 @@ export class TransferEngine {
         }
         start += size;
       }
+    }
+    // Only an initially empty, task-owned staging folder can take this path.
+    // Never derive outgoing IDs from this sample. The final target is read
+    // in full and the staging folder must be empty before verification ends.
+    if (canAbort && !base.length && this.provenStaging && this.membershipCap === 100) {
+      const head = await this.head(destination);
+      if (head.items.some(item => !allowed.has(resourceKey(item)))) throw Error('中转夹出现计划外内容，已停止。');
+      if (head.count === expected.length && head.items.length && new Set(keys(head.items)).size === head.items.length) return;
+      this.provenStaging = false;
     }
     let actual = await this.read(destination);
     if (new Set(keys(actual)).size !== actual.length || actual.some(item => !allowed.has(resourceKey(item)))) throw new Error('中转夹出现重复或计划外内容，已停止。');
@@ -166,6 +182,7 @@ export class TransferEngine {
     }
     if (repaired) actual = await this.read(destination);
     assertMembers(actual, expected, '中转夹');
+    this.provenStaging = !repaired && this.looseIndex === BATCH_SIZES.length - 1;
     return actual;
   }
   async collect(chunk) {
@@ -176,9 +193,11 @@ export class TransferEngine {
     catch (error) { if (error instanceof UnsupportedBatch) return chunk.items; throw error; }
     return chunk.items.map(item => ({ ...item, sourceId: buffer.id }));
   }
-  async repair(target, desired, chunkItems, completed, mode = 'single') {
+  async repair(target, desired, chunkItems, completed, mode = 'single', observed) {
+    this.provenBatch = 0;
+    this.provenStaging = false;
     this.notify('核对并校正顺序', `${target.title} 的批量结果需要校正，先核对实际归属。`);
-    const actual = await this.read(target);
+    const actual = observed ?? await this.read(target);
     const desiredSet = new Set(keys(desired));
     if (new Set(keys(actual)).size !== actual.length || actual.some(item => !desiredSet.has(resourceKey(item)))) throw new Error('目标中出现计划外视频或重复项，已停止；不会自动改动这些内容。');
     // Single writes prepend records. A fully observed exact suffix can stay in
@@ -230,9 +249,9 @@ export class TransferEngine {
     }
     if (!sameOrder(await this.read(target), desired)) throw new Error('逐条校正后顺序仍不一致，已停止，不会报告成功。');
   }
-  async process(chunk, target) {
+  async process(chunk, target, suffix = [], staged = false) {
     const initial = await this.head(target);
-    if (initial.count !== 0 || initial.items.length) throw new Error('新目标收藏夹已有内容，已停止；不会移动或覆盖计划外视频。');
+    if (initial.count !== suffix.length || !sameOrder(initial.items, suffix.slice(0, initial.items.length))) throw new Error('新目标收藏夹已有内容，已停止；不会移动或覆盖计划外视频。');
     let recoveryUsed = false, verifiedRepair = false;
     const recoverBatching = detail => {
       recoveryUsed = true;
@@ -247,10 +266,11 @@ export class TransferEngine {
       recoverBatching('上一目标已完整核对；在新空夹从两条开始重新核对批量顺序。');
     }
     const completed = this.state.verified;
-    let items = chunk.items;
-    if (this.orderBulk && this.membershipCap > 1 && shouldStage(items)) {
-      items = await this.collect(chunk);
-      // collect() returns only after exact buffer membership reconciliation. An
+    let items = chunk.items.slice(0, chunk.items.length - suffix.length);
+    if (staged) items = items.map(item => ({ ...item, sourceId: this.buffer.id }));
+    else if (this.orderBulk && this.membershipCap > 1 && shouldStage(items, this.provenStaging, this.client.pageSize)) {
+      items = await this.collect({ ...chunk, items });
+      // An anomaly forces full buffer membership reconciliation. An
       // inferred partial-success fallback can now use this target's one recovery
       // probe; an explicit single-only API cap is never restored.
       if (items.every(item => item.sourceId === this.buffer.id) && !this.orderBulk && this.membershipCap > 1 && !recoveryUsed) {
@@ -258,7 +278,8 @@ export class TransferEngine {
       }
     }
     const writeOrder = [...items].reverse();
-    let offset = 0, expected = [];
+    items = items.concat(suffix);
+    let offset = 0, expected = suffix;
     while (offset < writeOrder.length) {
       // A successful repair has read and verified the entire written prefix.
       // Permit one two-item recovery per target, shared with the fresh-target
@@ -283,7 +304,9 @@ export class TransferEngine {
       }
       this.state.confirmed = completed + next.length;
       this.state.pending = batch.length;
-      if (batch.length > 1) {
+      // Once the batch size and orientation are established, the mandatory
+      // final comparison covers later batches without an extra GET per POST.
+      if (batch.length > 1 && (batch.length > this.provenBatch || this.membershipCap < 100)) {
         const head = await this.head(target);
         const matches = head.count === next.length && head.items.length > 0 && sameOrder(head.items, next.slice(0, head.items.length));
         if (!matches) {
@@ -291,7 +314,10 @@ export class TransferEngine {
           const appearsInPayloadOrder = head.count === next.length && head.items.length >= batch.length && sameOrder(head.items.slice(0, batch.length), payload);
           await this.repair(target, next, items, completed, appearsInPayloadOrder ? 'flip' : 'single');
           verifiedRepair = true;
-        } else if (batch.length === size && this.sizeIndex < BATCH_SIZES.length - 1) this.sizeIndex++;
+        } else {
+          this.provenBatch = batch.length;
+          if (batch.length === size && this.sizeIndex < BATCH_SIZES.length - 1) this.sizeIndex++;
+        }
       }
       expected = next;
       this.state.pending = 0;
@@ -299,10 +325,11 @@ export class TransferEngine {
       this.notify('移动视频', `${target.title} · 本批 ${batch.length} 条 · 已提交 ${this.state.confirmed}/${this.state.total}`);
     }
     this.notify('核对完整展示顺序', `核对 ${target.title} 的所有分页，而不只检查前几条。`);
-    if (!sameOrder(await this.read(target, { kind: 'targets', expected: chunk.items.length }), chunk.items)) await this.repair(target, items, items, completed);
+    const observed = await this.read(target, { kind: 'targets', expected: chunk.items.length });
+    if (!sameOrder(observed, chunk.items)) await this.repair(target, items, items, completed, 'single', observed);
     this.state.confirmed = completed + chunk.items.length;
-    this.state.verified += chunk.items.length;
     if (this.buffer && (await this.read(this.buffer)).length) throw new Error('中转夹仍有未完成视频，已停止，请核对本次中转夹。');
+    this.state.verified += chunk.items.length;
     this.onProgress({ ...this.state, reading: { kind: 'targets', source: target, read: chunk.items.length,
       expected: chunk.items.length, step: 'complete' }, detail: `“${target.title}”的全部视频与展示顺序已核对。` });
   }

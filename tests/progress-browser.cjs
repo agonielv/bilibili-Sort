@@ -80,16 +80,33 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     assert.equal(await page.locator('#read-overall span').evaluate(el => getComputedStyle(el).transitionDuration), '0s');
     await page.locator('#read-progress').screenshot({ path: path.join(output, 'progress-mobile.png') });
     await page.setViewportSize({ width: 1440, height: 1080 });
-    gate = null; release(); await page.locator('#preview').waitFor({ state: 'visible' });
+    await page.locator('#pause').click();
+    gate = null; release();
+    await page.waitForFunction(() => document.querySelector('#read-folder-count').textContent === '220 / 1,000 条');
+    const paused = requests.length;
+    await page.waitForTimeout(250);
+    assert.equal(requests.length, paused);
+    await page.locator('#pause').click();
+    await page.locator('#preview').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#read-progress').getAttribute('data-state'), 'done');
     assert.equal(await page.locator('#read-overall').getAttribute('aria-valuenow'), '100');
     assert.match(await page.locator('#read-title').innerText(), /来源读取完成/);
     assert.equal(await page.locator('#read-progress').getAttribute('aria-busy'), 'false');
+    // Reload restores a complete large preview with one boundary check.
+    await page.reload();
+    await page.evaluate(() => window.advanceProgressClock(100000));
+    await page.locator('#connect').click();
+    await page.locator('#generate:enabled').waitFor();
+    const beforeRestore = requests.length;
+    await page.locator('#generate').click();
+    await page.locator('#preview').waitFor({state:'visible'});
+    assert.equal(requests.length-beforeRestore,1);
     // Cached replanning must not issue requests or flash a fake read progress.
     const beforeCached = requests.length;
     await page.locator('#back').click(); await page.locator('[name=time-order][value=asc]').check();
     await page.locator('#generate').click(); await page.locator('#preview').waitFor({ state: 'visible' });
     assert.equal(requests.length, beforeCached); assert.equal(await page.locator('#read-progress').isVisible(), false);
+    await page.evaluate(() => window.advanceProgressClock(86400000)); // stale snapshots still get full preflight
     hold(); await page.locator('#review').click(); await page.locator('#execute').click();
     await page.waitForFunction(() => document.querySelector('#read-folder-count').textContent === '200 / 1,000 条' && document.querySelector('#read-stage').textContent === '执行前核对');
     assert.equal(await page.locator('#read-current').getAttribute('aria-valuenow'), '20');
@@ -114,6 +131,7 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     await verifyPage.locator('#review').click();
     targetGate = new Promise(resolve => { releaseTarget = resolve; });
     const started = await verifyPage.evaluate(() => Date.now());
+    const beforeFast = requests.length;
     await verifyPage.locator('#execute').click();
     await verifyPage.waitForFunction(() => document.querySelector('#read-stage').textContent === '目标顺序核对' && document.querySelector('#read-folder').textContent === 'UP聚合-2' && document.querySelector('#read-folder-count').textContent === '200 / 500 条');
     assert.equal(await verifyPage.locator('#read-folder').innerText(), 'UP聚合-2');
@@ -123,8 +141,12 @@ const root = path.resolve(__dirname, '..', 'extension'), origin = 'https://bfo.t
     assert.match(await verifyPage.locator('#read-count').innerText(), /1 \/ 2/);
     assert.match(await verifyPage.locator('#read-page').innerText(), /10 页/);
     assert.equal(await verifyPage.locator('#verified-text').innerText(), '500 / 1,000 条');
-    assert.equal(saved.get('resume:123').state.verified, 500);
+    assert.equal(saved.get('resume:123:progress').state.verified, 500);
+    const firstWrite = requests.findIndex((path,i)=>i>=beforeFast && path.endsWith('folder/add'));
+    assert(firstWrite>beforeFast);
+    assert(!requests.slice(beforeFast,firstWrite).some(path=>path.endsWith('resource/list')));
     const interrupted = structuredClone(saved.get('resume:123'));
+    interrupted.state = saved.get('resume:123:progress').state;
     assert.equal(await verifyPage.locator('#progress-text').innerText(), '1,000 / 1,000 条');
     await verifyPage.evaluate(start => window.setProgressClock(start + 1327 * 1000), started);
     await verifyPage.waitForFunction(() => document.querySelector('#execution-meta').textContent.includes('已用时 22 分 7 秒'));

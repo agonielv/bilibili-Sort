@@ -13,7 +13,7 @@ function matchesSource(actual, expected) {
 export class ExecutionError extends Error {
   constructor(message, state, cause) { super(message, { cause }); this.name = 'ExecutionError'; this.state = state; }
 }
-export async function executePlan(client, plan, { resume, approve = () => false, checkpoint = async () => {}, onProgress = () => {}, assertFresh = async () => {} } = {}) {
+export async function executePlan(client, plan, { previewAt, resume, approve = () => false, checkpoint = async () => {}, onProgress = () => {}, assertFresh = async () => {} } = {}) {
   const state = { confirmed: 0, verified: 0, total: plan.itemCount, skipped: plan.skippedItems.length, retained: plan.retainedItems.length, created: [], buffer: null, pending: 0,
     sourceRenamed: [], pendingRename: null, moveRequests: 0, batchRequests: 0, target: null, phase: '准备目标收藏夹' };
   if (resume) {
@@ -36,7 +36,11 @@ export async function executePlan(client, plan, { resume, approve = () => false,
     for (const [id, title] of renamed) {
       if (!folders.some(f => f.id === id && f.title === title)) throw Error('已改名来源发生变化。');
     }
-    const recovery = resume && await reconcile(client, plan, state, folders, assertFresh);
+    // A recent, complete preview is the source snapshot. Recheck only
+    // exceptional sources. A count cannot prove same-count replacements.
+    const age = Date.now() - previewAt;
+    const recent = Number.isFinite(age) && age >= 0 && age <= 2 * 3600_000;
+    const recovery = resume && await reconcile(client, plan, state, folders, assertFresh, recent ? resume.verified : 0);
     const names = new Set(folders.map(folder => folder.title.trim().toLowerCase()));
     const inheritedIds = new Set();
     for (const chunk of plan.chunks.slice(state.created.length)) {
@@ -51,15 +55,22 @@ export async function executePlan(client, plan, { resume, approve = () => false,
       if (!inheritedIds.has(rename.id) || !plan.sources.some(source => source.id === rename.id && source.title === rename.from)) throw new Error('来源改名计划无效，请重新生成预览。');
       if (names.has(rename.to.trim().toLowerCase())) throw new Error(`旧收藏夹名称“${rename.to}”已被占用，请重新生成预览。`);
     }
-    // Preview/cache age cannot safely determine freshness during a long scan.
-    // Re-read every source before creating anything, including skipped records,
-    // so same-count replacements and changed availability are caught as well.
+    const directory = new Map(folders.map(f => [f.id, f]));
+    const recheck = plan.sources.filter(source => {
+      const current = directory.get(source.id);
+      if (!recent || source.gaps?.length || current.title !== (renamed.get(source.id) || source.title)) return true;
+      // Always resolve uncertain transfers against both endpoints.
+      if (resume?.batch?.sourceId === source.id || recovery?.affected.has(source.id)) return true;
+      const expected = recovery ? recovery.remaining(source).length : source.items.length;
+      return current.count !== expected;
+    });
+    state.reused = plan.sources.length - recheck.length;
     state.phase = '核对来源内容';
-    for (const [index, source] of plan.sources.entries()) {
+    for (const [index, source] of recheck.entries()) {
       await assertFresh();
       const expectedItems = recovery ? recovery.remaining(source) : source.items;
-      const reading = { kind: 'preflight', source: { id: source.id, title: source.title }, read: 0, expected: expectedItems.length, step: 'start' };
-      onProgress({ ...state, reading, detail: `执行前核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。本轮尚未写入。` });
+      const reading = { kind: 'preflight', scope: recheck, source: { id: source.id, title: source.title }, read: 0, expected: expectedItems.length, step: 'start' };
+      onProgress({ ...state, reading, detail: `执行前核对来源 ${index + 1}/${recheck.length}：“${source.title}”。本轮尚未写入。` });
       const gaps = source.gaps ? [] : undefined;
       const actual = await client.resources(source, page => onProgress({ ...state,
         reading: { ...reading, ...page, step: 'page' },
@@ -67,7 +78,7 @@ export async function executePlan(client, plan, { resume, approve = () => false,
       if (gaps && (gaps.length !== source.gaps.length || (!resume && String(gaps) !== String(source.gaps)))) throw Error('未核实位置发生变化，请重新预览。');
       if (actual.length !== expectedItems.length) throw new Error(`源收藏夹“${source.title}”数量已变化，请重新读取并核对计划。本轮尚未写入。`);
       if (!matchesSource(actual, expectedItems)) throw new Error(`源收藏夹“${source.title}”的内容或视频状态已变化，请重新读取源视频并核对计划。本轮尚未写入。`);
-      onProgress({ ...state, reading: { ...reading, read: actual.length, step: 'complete' }, detail: `已核对来源 ${index + 1}/${plan.sources.length}：“${source.title}”。本轮尚未写入。` });
+      onProgress({ ...state, reading: { ...reading, read: actual.length, step: 'complete' }, detail: `已核对来源 ${index + 1}/${recheck.length}：“${source.title}”。本轮尚未写入。` });
     }
     const metadata = new Map();
     if (inheritedIds.size) state.phase = '核对名称与设置';
@@ -108,7 +119,9 @@ export async function executePlan(client, plan, { resume, approve = () => false,
     const engine = new TransferEngine(client, state, { save, assertFresh, onProgress, reservedNames: names, reservedIds: folderIds });
     for (let index = recovery?.index || 0; index < plan.chunks.length; index++) {
       state.target = state.created[index].title;
-      if (recovery?.partial && index === recovery.index) {
+      if (recovery?.direct && index === recovery.index) {
+        await engine.process(plan.chunks[index], state.created[index], recovery.suffix, recovery.staged);
+      } else if (recovery?.partial && index === recovery.index) {
         const { items } = plan.chunks[index];
         await engine.repair(state.created[index], items, items, state.verified);
         if ((await engine.read(state.buffer)).length) throw Error('中转夹仍有未完成视频。');

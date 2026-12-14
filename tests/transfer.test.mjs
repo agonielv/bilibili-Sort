@@ -141,3 +141,61 @@ test('seeded mixed-source/rule/backend scenarios preserve exact output without l
       {group:random()>.3,keep:false,capacity:1+Math.floor(random()*80),time:random()>.5?'asc':'desc',groupOrder:random()>.5?'count-desc':'count-asc'});
   }
 });
+
+test('recent preview skips duplicate source scan and repeated heads after calibration',async()=>{
+  const items=dataset(3000), client=new MemoryClient(items,{pageSize:20});
+  const result=await executePlan(client,buildPlan(items,{keep:false}),{previewAt:Date.now()});
+  assert.equal(result.verified,3000);
+  const reads=client.events.filter(e=>e.type==='read');
+  assert.equal(reads.filter(e=>e.id==='10').length,1);
+  assert.equal(reads.at(-1).id,'10');
+  assert.equal(reads.filter(e=>e.id!=='10').length,3);
+  assert(client.events.filter(e=>e.type==='head').length<=7);
+});
+test('changed directory count triggers a content check before any write',async()=>{
+  const items=dataset(100), client=new MemoryClient(items);
+  client.data.get('10').items.pop();
+  await assert.rejects(executePlan(client,buildPlan(items,{}),{previewAt:Date.now()}),/数量已变化/);
+  assert(!client.events.some(e=>e.type==='create'));
+});
+test('resume a correctly ordered partial target in batches without a detour',async()=>{
+  const items=dataset(1000), client=new MemoryClient(items,{failMoveAt:5});
+  const plan=buildPlan(items,{});
+  let resume;
+  await assert.rejects(executePlan(client,plan,{checkpoint:entry=>{resume=structuredClone(entry);}}));
+  assert.equal(resume.batch.ids.length,100);
+  const result=await executePlan(client,plan,{resume});
+  assert.equal(result.buffer,null);
+  assert(result.moveRequests<20);
+  assert.deepEqual(client.data.get(result.created[0].id).items.map(i=>i.id),plan.chunks[0].items.map(i=>i.id));
+});
+test('compact checkpoint keeps source-specific duplicates and unavailable videos',async()=>{
+  const {packPlan,unpackPlan}=await import('../extension/lib/task-state.js');
+  const input=[...dataset(1000),makeItem(1,11),{...makeItem(1001),unavailable:true}];
+  const plan=buildPlan(input,{keep:false});
+  const json=JSON.stringify(packPlan(plan));
+  assert(json.length<JSON.stringify(plan).length*.6);
+  assert.deepEqual(unpackPlan(JSON.parse(json)),plan);
+  assert.deepEqual(unpackPlan(plan),plan);
+});
+test('verified staging avoids later full buffer scans but still checks every final target',async()=>{
+  const {client,result}=await run(dataset(3000,true),{pageSize:20},{keep:false});
+  assert(result.buffer);
+  assert(client.requests<500);
+  for (const target of result.created) assert(client.events.some(e=>e.type==='read'&&e.id===target.id));
+});
+test('recent resume checks completed targets by boundary and active target in full',async()=>{
+  const items=dataset(3000), client=new MemoryClient(items,{failMoveAt:15,pageSize:20});
+  const plan=buildPlan(items,{keep:false});
+  let resume;
+  await assert.rejects(executePlan(client,plan,{checkpoint:entry=>{resume=structuredClone(entry);}}));
+  assert.equal(resume.verified,1000);
+  client.events=[];
+  const result=await executePlan(client,plan,{resume,previewAt:Date.now()});
+  assert.equal(result.verified,3000);
+  assert(!client.events.some(e=>e.type==='read' && e.id===resume.created[0].id));
+  assert(client.events.some(e=>e.type==='head' && e.id===resume.created[0].id));
+  assert(client.events.some(e=>e.type==='read' && e.id===resume.created[1].id));
+  for (const [i,f] of result.created.entries())
+    assert.deepEqual(client.data.get(f.id).items.map(item=>item.id),plan.chunks[i].items.map(item=>item.id));
+});

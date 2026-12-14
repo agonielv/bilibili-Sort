@@ -11,6 +11,8 @@ export function summary(plan, state, complete) {
     [complete ? '失效视频保留' : '计划保留失效', count(plan.skippedItems.length)],
     ['未核实记录', count(unknown + plan.itemCount - verified) +
       (isolated.length ? ' + 隔离夹约 ' + count(isolated.reduce((sum, f) => sum + f.count, 0)) : '')],
+    ['复用来源预览', (state.reused || 0) + ' 个'],
+    ['本轮移动请求', (state.moveRequests || 0) + ' 次'],
     ['新建目标夹', (state.created?.length || 0) + ' 个'],
     ['已改名收藏夹', (state.sourceRenamed?.length || 0) + ' 个'],
     ['私密中转夹', state.buffer?.title || '未使用'],
