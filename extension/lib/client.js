@@ -2,8 +2,18 @@ import { ApiError } from './request.js';
 import { normalizeMedia } from './planner.js';
 import { scan } from './pagination.js';
 const zero = value => value === 0 || value === '0';
-const protectedFolder = f => f.title?.trim() === '默认收藏夹' ||
+const custom = f => Number.isSafeInteger(f.attr) && f.attr >= 0 && (f.attr & 2) !== 0;
+const protectedFolder = f => (f.attr !== undefined && !custom(f)) || f.title?.trim() === '默认收藏夹' ||
   [f.is_default, f.default, f.is_default_folder].some(flag => flag != null && flag !== false && !zero(flag));
+function completeDirectory(data,uid) {
+  const list = data?.list;
+  if (!Array.isArray(list) || !list.length || (data.count !== undefined && Number(data.count) !== list.length)) return false;
+  if (data.has_more != null && data.has_more !== false && !zero(data.has_more)) return false;
+  if (new Set(list.map(f => String(f?.id))).size !== list.length) return false;
+  return list.every(f => f && /^[1-9]\d*$/.test(String(f.id)) && Number.isSafeInteger(Number(f.id)) &&
+    Number.isInteger(f.attr) && f.attr >= 0 && typeof f.title === 'string' && f.title.trim() &&
+    (f.mid == null || String(f.mid) === uid) && (f.state == null || zero(f.state)));
+}
 const ROOT = 'https://api.bilibili.com/x/v3/fav/';
 export class BiliClient {
   constructor(queue, checkSession) { this.queue = queue; this.checkSession = checkSession; this.pageSize = 100; this.strategies = new Map(); }
@@ -17,14 +27,17 @@ export class BiliClient {
     }, attempt ? 'retry' : recovery ? 'recovery' : 'normal');
     return form ? action() : this.queue.read(action);
   }
-  async folders(uid) {
+  async folders(uid, strict = false) {
     if (!uid) uid = (await this.checkSession()).uid;
     const data = await this.request('folder/created/list-all', { params: { up_mid: uid, type: '2', rid: '0' } });
+    if (strict && !completeDirectory(data,uid))
+      throw Error('目录信息不完整或归属异常，请刷新后核对。');
     if (data?.list === null || (data && Number(data.count) === 0 && !data.list)) return [];
     if (!Array.isArray(data?.list)) throw new Error('收藏夹列表返回格式异常，请稍后重试。');
     if (data.list.some(f => !/^\d+$/.test(String(f.id)) || !f.id)) throw new Error('收藏夹 ID 返回异常。');
     return data.list.map(f => ({ id: String(f.id), title: String(f.title), count: Number(f.media_count) || 0,
-      ...(!zero(f.media_count) && !Number(f.media_count) || protectedFolder(f) ? { deletionBlocked:true } : {}) }));
+      ...(protectedFolder(f) ? { fixed:true } : {}),
+      ...(!Number(f.media_count) && (!zero(f.media_count) || !custom(f) || protectedFolder(f)) ? { deletionBlocked:true } : {}) }));
   }
   async page(folder, pn = 1, requested = this.pageSize, recovery = false) {
     let data;
@@ -85,18 +98,23 @@ export class BiliClient {
     }
     throw last;
   }
+  sortFolders(rows) {
+    return this.request('folder/sort', { form: { sort: rows.map(f => f.id).join(',') } });
+  }
   async deleteIfEmpty(folder, uid) {
     const { id, title } = folder;
     if (!/^[1-9]\d*$/.test(id) || !title?.trim() || folder.count !== 0 || folder.deletionBlocked || protectedFolder(folder)) return false;
     // Read raw fields. Normal pagination accepts absent arrays and coerces counts.
     const matches = f => String(f?.id) === id && f.title === title && zero(f.media_count) &&
       !protectedFolder(f) && [f.mid, f.upper?.mid].every(mid => mid == null || String(mid) === uid);
+    const verificationStart = Date.now();
     const directory = await this.request('folder/created/list-all', { params: { up_mid: uid, type:'2', rid:'0' } });
-    const entries = Array.isArray(directory?.list) ? directory.list.filter(f => String(f?.id) === id) : [];
-    if (entries.length !== 1 || !matches(entries[0])) return false;
+    if (!completeDirectory(directory,uid)) return false;
+    const entry = directory.list.find(f => String(f.id) === id);
+    if (!matches(entry) || !custom(entry)) return false;
     const details = await this.request('folder/info', { params: { media_id:id } });
     const info = details?.info || details;
-    if (!matches(info) || String(info.mid ?? info.upper?.mid) !== uid) return false;
+    if (!matches(info) || !custom(info) || String(info.mid ?? info.upper?.mid) !== uid) return false;
     const started = Date.now();
     const page = await this.request('resource/list', { params: { media_id:id, pn:'1', ps:'20', keyword:'', order:'mtime', type:'0', tid:'0', platform:'web' } });
     if (!matches(page?.info) || !(page.has_more === false || zero(page.has_more)) ||
@@ -105,7 +123,7 @@ export class BiliClient {
     await this.request('folder/del', { form: { media_ids:id }, beforeSend: session => {
       if (session.uid !== uid) throw Error('账号已变化，已取消删除。');
       const elapsed = Date.now() - started;
-      if (elapsed < 0 || elapsed > 5000) throw Error('空夹核对超时，已取消删除。');
+      if (elapsed < 0 || elapsed > 5000 || started < verificationStart || Date.now() - verificationStart > 12000) throw Error('空夹核对超时，已取消删除。');
     } });
     return true;
   }

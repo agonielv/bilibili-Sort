@@ -54,6 +54,7 @@ export function attachFolderSelection(list, { enabled, getSelected, onPreview, o
   }
   list.addEventListener('pointerdown', event => {
     suppressClick = false;
+    if (event.target.closest('.order-grip')) return;
     if (gesture || !enabled() || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return;
     const view = viewport();
     // Classic scrollbars sit outside clientWidth. Overlay scrollbars sit inside

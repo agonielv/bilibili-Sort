@@ -51,11 +51,11 @@ const root = path.resolve(__dirname, '../extension');
         const reply = (data, code = 0) => route.fulfill({ json: { code, data } });
         if (url.pathname.endsWith('/list-all')) {
           if (mode === 'refresh-failed' && writes.length) return reply(null, -403);
-          return reply({ list: folders.map(({ items, ...folder }) => ({ ...folder, media_count: items.length })) });
+          return reply({ list: folders.map(({ items, ...folder }) => ({ ...folder, attr:2, media_count: items.length })) });
         }
         if (mode === 'empty') {
           const id = Number(url.searchParams.get('media_id'));
-          const info = { id, mid:123, title:'动画', media_count:0 };
+          const info = { id, attr:2, mid:123, title:'动画', media_count:0 };
           if (url.pathname.endsWith('/folder/info')) return reply(info);
           if (url.pathname.endsWith('/resource/list')) return reply({info,has_more:false,medias:id===15?[{attr:9}]:null});
           assert.equal(url.pathname,'/x/v3/fav/folder/del');

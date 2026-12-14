@@ -151,3 +151,29 @@ dialog.confirm-card{width:600px;background:linear-gradient(135deg,#fffffff5,#f6e
 #empty-list small{flex:none;color:var(--secondary)}
 #empty-confirm{background:#a52b3b;color:white}
 #empty-dialog .confirm-actions{flex-wrap:wrap}
+#directory-panel .pane-heading{gap:4px;padding:0;flex-wrap:wrap}
+#directory-panel .count-badge{padding:2px 5px}
+#folders .order-grip + .folder-name svg{display:none}
+#folders .order-grip{padding:3px;min-width:24px}
+#directory-panel .pane-heading .text-button{font-size:13px;padding:5px 2px;min-height:32px}
+#order-open{margin-left:auto}
+#empty-open{margin-left:0}
+.order-grip{touch-action:none;cursor:grab;flex:none;background:transparent;color:#65459e;font-size:23px;line-height:1;border:0;border-radius:9px;padding:6px;min-height:38px}
+.order-grip:hover,.order-grip:focus-visible{background:#ebe3ff}
+.ordering .order-grip{cursor:grabbing}
+.folder-list .folder-row.insert-before{box-shadow:inset 0 4px #6541cb}
+.folder-list .folder-row.insert-after{box-shadow:inset 0 -4px #6541cb}
+#order-dialog p,#order-dialog small{font-size:13px;line-height:1.55;color:var(--secondary)}
+#order-list{height:clamp(164px,40dvh,410px);gap:5px;padding:4px;background:#ffffff59;border-radius:16px}
+#order-list .folder-row{min-height:56px;padding:5px 10px;font-size:13px;gap:12px}
+#order-list label{display:flex;gap:12px;align-items:center;flex:1;min-width:0;cursor:pointer;font-size:14px;overflow-wrap:anywhere}
+#order-list small{display:block;font-size:12px}
+#order-list input{width:18px;height:18px;flex:none;accent-color:#6541cb}
+#order-dialog .order-tools{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+#order-dialog .order-tools button{font-size:13px;border-radius:10px;border:1px solid #ded5ec;padding:8px;background:#ffffffba;color:#553890}
+#order-dialog .confirm-actions{flex-wrap:wrap}
+#order-dialog #order-note{font-weight:600;color:#503684;margin:10px 0 2px}
+#empty-list li{border-bottom:1px solid #ded5ec}
+#empty-list label{min-width:0}
+#empty-list label span:last-child{flex:1;color:inherit;font-size:14px;overflow-wrap:anywhere}
+@media(max-width:480px){#order-dialog .order-tools button{flex:1 0 40%}#empty-list li{align-items:flex-start;flex-direction:column;gap:0}#empty-list small{padding-left:27px}}

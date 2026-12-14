@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { BiliClient } from '../extension/lib/client.js';
 const folder = {id:'12', title:'旧夹', count:0};
-const info = {id:12, title:'旧夹', media_count:0, mid:123};
+const info = {id:12, attr:2, title:'旧夹', media_count:0, mid:123};
 function fixture(change={}, fail=false) {
   const calls=[];
   const client=new BiliClient({}, async()=>({uid:'123'}));
@@ -28,7 +28,7 @@ test('never infer empty from missing fields, stale counts or invalid records',as
       {'folder/created/list-all':{list:[{...info,media_count}]}},
       {'folder/info':{...info,media_count}},
       {'resource/list':{...page,info:{...info,media_count}}}]),
-    ...[{id:13},{mid:124},{mid:null},{title:'变化'},{is_default:1}].map(p=>({'folder/info':{...info,...p}})),
+    ...[{attr:0},{attr:1},{attr:undefined},{id:13},{mid:124},{mid:null},{title:'变化'},{is_default:1}].map(p=>({'folder/info':{...info,...p}})),
     ...[{medias:[{attr:9}]},{medias:undefined},{has_more:true},{has_more:undefined},{info:{...info,id:13}}]
       .map(p=>({'resource/list':{...page,...p}}))
   ]){
@@ -68,4 +68,16 @@ test('suspended tab cannot send a delayed delete using an old empty result', asy
   const client = new BiliClient(queue, async()=>({uid:'123'}));
   await assert.rejects(client.deleteIfEmpty(folder,'123'), /超时/);
   assert.equal(posted,false);
+});
+test('partial directory never proves deletion or permits a delete', async()=>{
+  for (const extra of [{count:2},{has_more:true}]) {
+    const {client,calls}=fixture({'folder/created/list-all':{list:[info],...extra}});
+    assert.equal(await client.deleteIfEmpty(folder,'123'),false);
+    assert.equal(calls.length,1);
+  }
+  const {deleteEmptyBatch}=await import('../extension/lib/empty-folders.js');
+  const client={deleteIfEmpty:async()=>true,folders:async()=>[{id:'15'}]};
+  const results=[];
+  await assert.rejects(deleteEmptyBatch(client,'123',[folder,{id:'13'},{id:'15'}],[folder],(_,state)=>results.push(state)),/不完整/);
+  assert.ok(!results.includes('已删除'));
 });

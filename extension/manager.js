@@ -1,3 +1,7 @@
+import { deleteEmptyBatch } from './lib/empty-folders.js';
+import { attachOrder, grip } from './lib/order-ui.js';
+import { saveOrder } from './lib/folder-order.js';
+let cancelOrderDrag;
 import { packPlan, unpackPlan } from './lib/task-state.js';
 import { previewPages, clearPreview } from './lib/preview-store.js';
 import { cleanSelected, comparison } from './lib/cleanup.js';
@@ -184,7 +188,8 @@ function updateControls() {
   for (const el of document.querySelectorAll('[data-mutation]')) el.disabled = busy;
   for (const el of document.querySelectorAll('[data-network]')) el.disabled = busy || cooling;
   $('generate').disabled = busy || cooling || !connectedUid || !selected.size;
-  $('empty-open').disabled = busy || cooling || !connectedUid || !!interruption;
+  $('empty-open').disabled = busy || cooling || !connectedUid || !!interruption || metadataStale;
+  $('order-open').disabled = $('empty-open').disabled || folders.length < 2;
   $('clean-invalid').disabled = busy || cooling || !connectedUid || !selected.size;
   $('review').disabled = busy || cooling || !plan?.itemCount || !fresh();
   $('execute').disabled = busy || cooling || !plan?.itemCount || !fresh();
@@ -230,6 +235,7 @@ function visibleFolders() {
   }
 }
 function renderFolders() {
+  cancelOrderDrag?.();
   folderSelection?.cancel();
   const container = $('folders'), focused = document.activeElement, visible = visibleFolders();
   const rows = new Map([...container.querySelectorAll('.folder-row')].map(row => [row.dataset.folderId, row]));
@@ -260,6 +266,11 @@ function renderFolders() {
     check.setAttribute('aria-label', '选择收藏夹 ' + folder.title);
     row.querySelector('.folder-title').textContent = folder.title;
     row.querySelector('.folder-count').textContent = format(folder.count);
+    const showGrip = selected.has(folder.id) && !folder.fixed && !busy && !interruption && !metadataStale &&
+      filter === 'all' && !$('search').value.trim() && $('sort-folders').value === 'default';
+    const handle = row.querySelector('.order-grip');
+    if (showGrip && !handle) row.insertBefore(grip(folder.title),row.querySelector('.folder-name'));
+    if (!showGrip) handle?.remove();
     const tags = [];
     if (anomalies.has(folder.id)) tags.push('读取异常');
     if (titles.get(folder.title) > 1) {
@@ -291,6 +302,9 @@ function renderFolders() {
   $('select-entire').textContent = `选择全部收藏夹（${folders.length}）`;
   $('clear-entire').textContent = `取消所有选择（${selected.size}）`;
   $('no-match').hidden = !folders.length || visible.length > 0;
+  $('folder-selection-help').textContent = filter !== 'all' || $('search').value.trim() || $('sort-folders').value !== 'default'
+    ? '点击“批量排序”查看完整目录，包含筛选外已选项。'
+    : '框选后拖动 ⠿ 排序。Ctrl / ⌘ 反选，Esc 取消拖动。';
   const hidden = [...selected].filter(id => !keep.has(id)).length;
   $('hidden-selection').hidden = !hidden;
   $('hidden-selection-text').textContent = `还有 ${hidden} 个已选来源不在当前筛选结果中。`;
@@ -569,32 +583,12 @@ $('empty-open').onclick = () => {
         snapshot = plan = taskReadback = lastTask = null;
         setStage('selection', false);
         metadataStale = true;
-        const sent = [];
-        let stopped;
-        for (const [i, item] of chosen.entries()) {
-          summary.textContent = '正在核对 ' + (i + 1) + ' / ' + chosen.length + ' 个收藏夹';
-          item.result.textContent = '正在核对';
-          try {
-            if (await client.deleteIfEmpty(item.folder, uid)) {
-              sent.push(item);
-              item.result.textContent = '已提交，待核对';
-            } else item.result.textContent = '跳过，未证实为空';
-          } catch (error) {
-            item.result.textContent = error.rejected ? '请求被拒绝' : '已停止，请核对';
-            stopped = error;
-            break;
-          }
-        }
-        if (stopped?.rateLimited || identityDirty) throw stopped || Error('账号已变化。');
-        const updated = await client.folders(uid);
-        if (identityDirty || uid !== connectedUid || !updated.length) throw Error('目录无法确认，请重新连接核对。');
+        const {updated,deleted,stopped} = await deleteEmptyBatch(client,uid,folders,chosen.map(item => item.folder),(i,label) => {
+          if (label === '正在核对') summary.textContent = '正在核对 ' + (i+1) + ' / ' + chosen.length + ' 个收藏夹';
+          chosen[i].result.textContent = label;
+        });
+        if (identityDirty || uid !== connectedUid) throw Error('账号已变化。');
         const ids = new Set(updated.map(f => f.id));
-        let deleted = 0;
-        for (const item of sent) {
-          const gone = !ids.has(item.folder.id);
-          item.result.textContent = gone ? '已删除' : '仍在目录，请核对';
-          if (gone) deleted++;
-        }
         folders = updated;
         selected = new Set([...selected].filter(id => ids.has(id)));
         if (!ids.has(activeId)) activeId = folders[0]?.id ?? null;
@@ -942,6 +936,27 @@ function newTask() { if (busy) return; clearReadProgress(); folderSelection.canc
 function rulesChanged() {
   if (busy) return; folderSelection.cancel(); clearFieldErrors(); invalidatePlan(); syncRules(); renderScope(); void saveRules();
 }
+cancelOrderDrag = attachOrder({
+  snapshot: () => ({ uid:connectedUid, folders, selected }),
+  save: (uid, original, next) => task(async session => {
+    if (session.uid !== uid || connectedUid !== uid) throw Error('账号已变化，未提交。');
+    if (await storage.get('resume:' + uid)) throw Error('请先处理未完成的整理。');
+    // A changed source order affects duplicate ownership and inherited names.
+    snapshot = plan = taskReadback = lastTask = null;
+    clearReadProgress();
+    setStage('selection',false);
+    metadataStale = true;
+    const updated = await saveOrder(client,uid,original,next);
+    if (identityDirty || connectedUid !== uid) throw Error('账号已变化。');
+    folders = updated;
+    metadataStale = false;
+    $('sort-folders').value = 'default';
+    $('search').value = '';
+    filter = 'all';
+    $('list-updated').textContent = '列表更新于 ' + time(Date.now());
+    status('已保存到 B 站并核对完整顺序。整理前请重新生成预览。');
+  })
+});
 folderSelection = attachFolderSelection($('folders'), {
   enabled: () => !!connectedUid && !busy,
   getSelected: () => selected,
