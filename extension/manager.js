@@ -184,6 +184,7 @@ function updateControls() {
   for (const el of document.querySelectorAll('[data-mutation]')) el.disabled = busy;
   for (const el of document.querySelectorAll('[data-network]')) el.disabled = busy || cooling;
   $('generate').disabled = busy || cooling || !connectedUid || !selected.size;
+  $('empty-open').disabled = busy || cooling || !connectedUid || !!interruption;
   $('clean-invalid').disabled = busy || cooling || !connectedUid || !selected.size;
   $('review').disabled = busy || cooling || !plan?.itemCount || !fresh();
   $('execute').disabled = busy || cooling || !plan?.itemCount || !fresh();
@@ -523,6 +524,96 @@ function renderMore() {
   shown = end; $('load-more').hidden = shown === plan.chunks.length; $('load-more').textContent = `显示更多分组（${shown}/${plan.chunks.length}）`;
 }
 function cancel() { $('confirm').close(); status('已取消，预览已保留。没有改名、创建收藏夹、移动视频或刷新页面。'); }
+$('empty-dialog').addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+$('empty-open').onclick = () => {
+  if (busy || !connectedUid) return;
+  const uid = connectedUid, submit = $('empty-confirm'), close = $('empty-close'), summary = $('empty-summary');
+  const candidates = folders.filter(f => f.count === 0 && !f.deletionBlocked);
+  const rows = candidates.map(folder => {
+    const row = node('li'), label = node('label'), check = node('input'), result = node('small', '待选择');
+    check.type = 'checkbox';
+    check.value = folder.id;
+    label.append(check, node('span', folder.title + ' · ID ' + folder.id));
+    row.append(label, result);
+    return { folder, row, check, result };
+  });
+  $('empty-list').replaceChildren(...rows.map(r => r.row));
+  function update() {
+    let count = 0;
+    for (const { check, result } of rows) {
+      result.textContent = check.checked ? '待核对' : '未选择';
+      if (check.checked) count++;
+    }
+    summary.textContent = rows.length ? '已选 ' + count + ' / ' + rows.length + ' 个候选空夹' : '当前没有可选空夹。';
+    submit.disabled = !count;
+    submit.textContent = count ? '确认删除 ' + count + ' 个' : '确认删除';
+  }
+  for (const {check} of rows) check.onchange = update;
+  close.textContent = '取消';
+  submit.hidden = false;
+  update();
+  submit.onclick = async () => {
+    const chosen = rows.filter(r => r.check.checked);
+    if (busy || !chosen.length || submit.hidden) return;
+    submit.hidden = true;
+    close.disabled = true;
+    for (const {check} of rows) check.disabled = true;
+    summary.focus();
+    try {
+      await task(async session => {
+        if (uid !== session.uid || uid !== connectedUid) throw Error('账号已变化，请重新连接。');
+        if (await storage.get('resume:' + uid)) throw Error('有未完成的整理，请先处理恢复记录。');
+        clearReadProgress();
+        cache.clear(uid);
+        await clearPreview(uid);
+        snapshot = plan = taskReadback = lastTask = null;
+        setStage('selection', false);
+        metadataStale = true;
+        const sent = [];
+        let stopped;
+        for (const [i, item] of chosen.entries()) {
+          summary.textContent = '正在核对 ' + (i + 1) + ' / ' + chosen.length + ' 个收藏夹';
+          item.result.textContent = '正在核对';
+          try {
+            if (await client.deleteIfEmpty(item.folder, uid)) {
+              sent.push(item);
+              item.result.textContent = '已提交，待核对';
+            } else item.result.textContent = '跳过，未证实为空';
+          } catch (error) {
+            item.result.textContent = error.rejected ? '请求被拒绝' : '已停止，请核对';
+            stopped = error;
+            break;
+          }
+        }
+        if (stopped?.rateLimited || identityDirty) throw stopped || Error('账号已变化。');
+        const updated = await client.folders(uid);
+        if (identityDirty || uid !== connectedUid || !updated.length) throw Error('目录无法确认，请重新连接核对。');
+        const ids = new Set(updated.map(f => f.id));
+        let deleted = 0;
+        for (const item of sent) {
+          const gone = !ids.has(item.folder.id);
+          item.result.textContent = gone ? '已删除' : '仍在目录，请核对';
+          if (gone) deleted++;
+        }
+        folders = updated;
+        selected = new Set([...selected].filter(id => ids.has(id)));
+        if (!ids.has(activeId)) activeId = folders[0]?.id ?? null;
+        metadataStale = false;
+        $('list-updated').textContent = '列表更新于 ' + time(Date.now());
+        await saveSelection();
+        summary.textContent = '确认删除 ' + deleted + ' / ' + chosen.length + ' 个。' + (stopped?.message || '目录已刷新。');
+        status(summary.textContent);
+      });
+    } catch (error) {
+      summary.textContent = error.message + ' 请刷新目录核对，勿重复提交。';
+    } finally {
+      close.disabled = false;
+      close.textContent = '关闭';
+      close.focus();
+    }
+  };
+  showDialog('empty-dialog');
+};
 function reviewCleanup() {
   if (busy || !connectedUid || !selected.size) return;
   const uid = connectedUid;
@@ -717,6 +808,7 @@ $('discard').onclick = guarded(async () => {
     if ((await storage.get(key))?.id !== interruption.id) throw Error('记录已变化，请刷新列表。');
     await chrome.storage.local.set({ [key]: null, [key + ':progress']: null });
     showRecovery(null);
+    updateControls();
   });
 });
 $('resume').onclick = guarded(async () => {

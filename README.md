@@ -1,6 +1,6 @@
 # Bilibili 收藏夹整理
 
-![Version](https://img.shields.io/badge/Version-2.0.0-0069D2)
+![Version](https://img.shields.io/badge/Version-2.1.0-0069D2)
 ![Chrome](https://img.shields.io/badge/Chrome-116%2B-4285F4)
 ![Edge](https://img.shields.io/badge/Edge-116%2B-0078D7)
 ![Manifest](https://img.shields.io/badge/Manifest-V3-34A853)
@@ -124,7 +124,7 @@
 
 ### 本地安装（当前方式）
 
-在 GitHub 当前分支点击 **Code → Download ZIP** 获取源码并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-2.0.0.zip` 后解压安装。
+推荐从 [最新发行版](https://github.com/agonielv/bilibili-favorites-organizer/releases/latest) 的资源下载扩展 ZIP 并解压。也可以在本机通过 `npm run pack` 生成 `bilibili-favorites-organizer-2.1.0.zip` 后解压安装。
 
 - 使用仓库源码：选择解压后的 **`extension/` 目录**。
 - 使用打包产物：选择解压后**直接包含 `manifest.json` 的目录**。
@@ -207,7 +207,7 @@
 > [!NOTE]
 > 这是模拟接口支持批量时的**请求量比较**，不是 B 站真实耗时或吞吐承诺。网络、接口限制、校正和降级都会影响实际速度；不支持批量时仍可能耗时较长。
 
-最新自查覆盖 178 项回归检查，其中包含 2,000 组重复 / 失效 / 排序 / 批量异常组合，后续 `npm test` 会持续运行这些检查。详见 [整理可靠性自查](docs/reliability-audit.md)。
+最新自查覆盖 182 项回归检查，其中包含 2,000 组重复 / 失效 / 排序 / 批量异常组合，后续 `npm test` 会持续运行这些检查。详见 [整理可靠性自查](docs/reliability-audit.md)。
 
 使用 `npm run benchmark` 可复现。详见 [性能分析](./docs/extension-performance.md) 和 [模拟数据](./docs/transfer-benchmark.json)。
 
@@ -244,7 +244,11 @@ HTTP 412 / 429 或识别到接口风控时，扩展立即停止，至少冷却 6
 
 </details>
 
-### v2.0.0 操作与结果
+### v2.1.0 操作与结果
+
+- **删除空夹** 在首页收藏夹目录顶部。连接后点击，按名称和 ID 单独勾选，确认后逐个核对。候选列表来自全部目录，默认不勾选，不沿用整理范围。整理完成后也可使用，不自动删除。
+- 目录、详情及内容页必须一致显示为空。失效视频、重复副本均算内容。无法确认则跳过或停止。关闭页面或响应不明后请刷新目录核实，不自动重发删除。未完成的整理需先处理恢复记录。
+- 删除不可撤销。接口不支持服务器端条件删除，核对和删除之间仍有时间差。请勿在操作期间修改收藏。确认后旧预览会清除。
 
 - 目录可按名称或数量排序，仅改变显示顺序。“只选非空夹”替换当前选择，按目录数量覆盖整个目录，包含筛选外来源。请在确认窗口检查范围。
 - 分页缺项先按绝对位置局部核对。预算耗尽或重复无法消除时，可确认隔离整个异常来源。已定位但仍不可读的位置不参与移动。确认部分整理前检查预览警告，执行前再次读取来源。报告将隔离夹的目录估计数和已定位的未核实数分别列出。
@@ -304,9 +308,9 @@ npm run benchmark
 npm run pack
 ```
 
-打包产物位于 `dist/bilibili-favorites-organizer-2.0.0.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
+打包产物位于 `dist/bilibili-favorites-organizer-2.1.0.zip`，同时保存到 [`packages/`](packages/README.md)，附带 SHA-256。每次成品包随源码一起更新到 GitHub。
 
-[下载最新成品包 v2.0.0](packages/bilibili-favorites-organizer-2.0.0.zip)
+[下载最新成品包 v2.1.0](packages/bilibili-favorites-organizer-2.1.0.zip)
 
 项目已安装 [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) 到 `.agents/skills/ui-ux-pro-max/`，用于后续界面与交互工作；技能不进入扩展成品包。
 另已安装 Superpowers、Matt Pocock Skills、Karpathy Guidelines 和 Taste Skill，共新增 44 个正式开发技能。来源、版本、使用方式及校验说明见 [已安装技能](docs/installed-skills.md)。
@@ -329,7 +333,7 @@ BROWSER_TOOLS_DIR=/tmp/bfo-browser-tools npm run test:selection
 
 </details>
 
-当前自动化检查包含 178 项测试，其中覆盖固定种子 100 组后端、来源与规则组合，以及 13 个来源的 11606 / 50000 条记录模拟；浏览器模拟另覆盖大规模预览与失效内容。具体通过项和真实环境待验证项见 [验证记录](./docs/extension-validation.md)。
+当前自动化检查包含 182 项测试，其中覆盖固定种子 100 组后端、来源与规则组合，以及 13 个来源的 11606 / 50000 条记录模拟；浏览器模拟另覆盖大规模预览与失效内容。具体通过项和真实环境待验证项见 [验证记录](./docs/extension-validation.md)。
 
 | 目录 | 内容 |
 | --- | --- |

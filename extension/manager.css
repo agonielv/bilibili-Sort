@@ -145,3 +145,9 @@ dialog.confirm-card{width:600px;background:linear-gradient(135deg,#fffffff5,#f6e
 @media(max-width:600px){#report-data{gap:0 12px}.directory-actions{margin-block:0}#task-time{line-height:1.6}}
 
 #pause:not([hidden]){position:sticky;bottom:8px;z-index:2;align-self:center;min-height:40px;background:var(--surface,#faf7ff);box-shadow:0 4px 16px #61478720}
+#empty-open{margin-left:auto;color:#a52b3b}
+#empty-list label{display:flex;gap:9px;align-items:center;cursor:pointer;min-height:36px}
+#empty-list input{width:18px;height:18px;flex:none}
+#empty-list small{flex:none;color:var(--secondary)}
+#empty-confirm{background:#a52b3b;color:white}
+#empty-dialog .confirm-actions{flex-wrap:wrap}

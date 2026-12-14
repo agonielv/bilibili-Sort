@@ -1,6 +1,6 @@
 # 成品包
 
-[下载 v2.0.0](./bilibili-favorites-organizer-2.0.0.zip) · [SHA-256](./bilibili-favorites-organizer-2.0.0.zip.sha256)
+[下载 v2.1.0](./bilibili-favorites-organizer-2.1.0.zip) · [SHA-256](./bilibili-favorites-organizer-2.1.0.zip.sha256)
 
 下载 ZIP 后解压，在 Chrome / Edge 扩展管理页选择“加载已解压的扩展程序”，选中直接包含 `manifest.json` 的目录。
 

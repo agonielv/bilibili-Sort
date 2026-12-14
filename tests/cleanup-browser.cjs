@@ -11,7 +11,7 @@ const root = path.resolve(__dirname, '../extension');
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] });
   try {
-    for (const mode of ['success', 'unknown', 'rejected', 'limited', 'refresh-failed', 'account-changed']) {
+    for (const mode of ['empty', 'success', 'unknown', 'rejected', 'limited', 'refresh-failed', 'account-changed']) {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
       const saved = new Map(), writes = [], errors = [];
       const folders = [
@@ -20,6 +20,7 @@ const root = path.resolve(__dirname, '../extension');
         { id: 12, title: '动画', items: [] },
         { id: 13, title: '电影', items: [{ id: 4, attr: 9 }] }
       ];
+      if (mode === 'empty') folders.push({id:14,title:'默认收藏夹',items:[]},{id:15,title:'动画',items:[]},{id:16,title:'电影',items:[]});
       let uid = '123', resourceReads = 0, releaseWrite;
       const writeGate = new Promise(resolve => { releaseWrite = resolve; });
       await context.exposeBinding('mockExtension', (_source, action, value) => {
@@ -52,6 +53,18 @@ const root = path.resolve(__dirname, '../extension');
           if (mode === 'refresh-failed' && writes.length) return reply(null, -403);
           return reply({ list: folders.map(({ items, ...folder }) => ({ ...folder, media_count: items.length })) });
         }
+        if (mode === 'empty') {
+          const id = Number(url.searchParams.get('media_id'));
+          const info = { id, mid:123, title:'动画', media_count:0 };
+          if (url.pathname.endsWith('/folder/info')) return reply(info);
+          if (url.pathname.endsWith('/resource/list')) return reply({info,has_more:false,medias:id===15?[{attr:9}]:null});
+          assert.equal(url.pathname,'/x/v3/fav/folder/del');
+          assert.equal(req.method(),'POST');
+          assert.deepEqual(Object.fromEntries(new URLSearchParams(req.postData())),{media_ids:'12',csrf:'mock-only'});
+          writes.push(12);
+          folders.splice(folders.findIndex(f=>f.id===12),1);
+          return reply(null);
+        }
         if (url.pathname.endsWith('/resource/list')) {
           resourceReads++;
           const folder = folders.find(folder => folder.id === Number(url.searchParams.get('media_id')));
@@ -77,6 +90,39 @@ const root = path.resolve(__dirname, '../extension');
       assert.equal(await page.locator('#clean-invalid').isDisabled({ timeout: 5000 }), true);
       await page.locator('#connect').click();
       await page.locator('#folders-open').click();
+      if (mode === 'empty') {
+        await page.click('#empty-open');
+        assert.equal(await page.locator('#empty-list input').count(),3);
+        assert.equal(await page.locator('#empty-confirm').isDisabled(),true);
+        await page.check('#empty-list input[value="12"]');
+        await page.click('#empty-close');
+        assert.deepEqual(writes,[]);
+        // A different tab saved a task after the directory was loaded.
+        saved.set('resume:123',{id:'pending'});
+        await page.click('#empty-open');
+        await page.check('#empty-list input[value="12"]');
+        await page.click('#empty-confirm');
+        await page.waitForFunction(()=>document.querySelector('#empty-close').textContent==='关闭');
+        assert.match(await page.innerText('#empty-summary'),/未完成的整理/);
+        assert.deepEqual(writes,[]);
+        await page.click('#empty-close');
+        saved.delete('resume:123');
+        await page.click('#empty-open');
+        assert.equal(await page.locator('#empty-list input:checked').count(),0);
+        await page.check('#empty-list input[value="12"]');
+        await page.check('#empty-list input[value="15"]');
+        await page.click('#empty-confirm');
+        await page.waitForFunction(()=>document.querySelector('#empty-close').textContent==='关闭');
+        assert.match(await page.innerText('#empty-summary'),/确认删除 1 \/ 2/);
+        assert.match(await page.innerText('#empty-list'),/跳过/);
+        await page.click('#empty-close');
+        assert.equal(await page.locator('[data-folder-id="12"]').count(),0);
+        assert.deepEqual(writes,[12]);
+        assert.deepEqual(errors,[]);
+        await context.close();
+        console.log('PASS empty folder: independent selection, cancel, defaults, CSRF, stale empty with invalid video, refresh');
+        continue;
+      }
       if (mode === 'success') {
         assert.match(await page.locator('[data-folder-id="10"] .folder-state').innerText(), /ID 10/);
         await page.locator('#sort-folders').selectOption('asc');

@@ -1,15 +1,19 @@
 import { ApiError } from './request.js';
 import { normalizeMedia } from './planner.js';
 import { scan } from './pagination.js';
+const zero = value => value === 0 || value === '0';
+const protectedFolder = f => f.title?.trim() === '默认收藏夹' ||
+  [f.is_default, f.default, f.is_default_folder].some(flag => flag != null && flag !== false && !zero(flag));
 const ROOT = 'https://api.bilibili.com/x/v3/fav/';
 export class BiliClient {
   constructor(queue, checkSession) { this.queue = queue; this.checkSession = checkSession; this.pageSize = 100; this.strategies = new Map(); }
-  async request(path, { params, form, recovery } = {}) {
+  async request(path, { params, form, recovery, beforeSend } = {}) {
     const url = ROOT + path + (params ? '?' + new URLSearchParams(params) : '');
     const action = attempt => this.queue.request(url, async () => {
       const session = await this.checkSession();
+      beforeSend?.(session);
       if (form) return { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' }, body: new URLSearchParams({ ...form, csrf: session.csrf, ...(form.csrf_token !== undefined ? { csrf_token: session.csrf } : {}) }).toString() };
-      return { method: 'GET', headers: { Accept: 'application/json' } };
+      return { method: 'GET', cache: 'no-store', headers: { Accept: 'application/json' } };
     }, attempt ? 'retry' : recovery ? 'recovery' : 'normal');
     return form ? action() : this.queue.read(action);
   }
@@ -19,7 +23,8 @@ export class BiliClient {
     if (data?.list === null || (data && Number(data.count) === 0 && !data.list)) return [];
     if (!Array.isArray(data?.list)) throw new Error('收藏夹列表返回格式异常，请稍后重试。');
     if (data.list.some(f => !/^\d+$/.test(String(f.id)) || !f.id)) throw new Error('收藏夹 ID 返回异常。');
-    return data.list.map(f => ({ id: String(f.id), title: String(f.title), count: Number(f.media_count) || 0 }));
+    return data.list.map(f => ({ id: String(f.id), title: String(f.title), count: Number(f.media_count) || 0,
+      ...(!zero(f.media_count) && !Number(f.media_count) || protectedFolder(f) ? { deletionBlocked:true } : {}) }));
   }
   async page(folder, pn = 1, requested = this.pageSize, recovery = false) {
     let data;
@@ -79,6 +84,30 @@ export class BiliClient {
       }
     }
     throw last;
+  }
+  async deleteIfEmpty(folder, uid) {
+    const { id, title } = folder;
+    if (!/^[1-9]\d*$/.test(id) || !title?.trim() || folder.count !== 0 || folder.deletionBlocked || protectedFolder(folder)) return false;
+    // Read raw fields. Normal pagination accepts absent arrays and coerces counts.
+    const matches = f => String(f?.id) === id && f.title === title && zero(f.media_count) &&
+      !protectedFolder(f) && [f.mid, f.upper?.mid].every(mid => mid == null || String(mid) === uid);
+    const directory = await this.request('folder/created/list-all', { params: { up_mid: uid, type:'2', rid:'0' } });
+    const entries = Array.isArray(directory?.list) ? directory.list.filter(f => String(f?.id) === id) : [];
+    if (entries.length !== 1 || !matches(entries[0])) return false;
+    const details = await this.request('folder/info', { params: { media_id:id } });
+    const info = details?.info || details;
+    if (!matches(info) || String(info.mid ?? info.upper?.mid) !== uid) return false;
+    const started = Date.now();
+    const page = await this.request('resource/list', { params: { media_id:id, pn:'1', ps:'20', keyword:'', order:'mtime', type:'0', tid:'0', platform:'web' } });
+    if (!matches(page?.info) || !(page.has_more === false || zero(page.has_more)) ||
+        !(page.medias === null || (Array.isArray(page.medias) && !page.medias.length))) return false;
+    // The endpoint has no conditional delete. Never batch IDs or retry a POST.
+    await this.request('folder/del', { form: { media_ids:id }, beforeSend: session => {
+      if (session.uid !== uid) throw Error('账号已变化，已取消删除。');
+      const elapsed = Date.now() - started;
+      if (elapsed < 0 || elapsed > 5000) throw Error('空夹核对超时，已取消删除。');
+    } });
+    return true;
   }
   cleanInvalid(folder) {
     return this.request('resource/clean', { form: { media_id: folder.id } });
